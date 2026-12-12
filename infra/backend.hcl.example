@@ -1,0 +1,2 @@
+bucket = "market-lab-tfstate-<account-id>"
+region = "eu-central-1"

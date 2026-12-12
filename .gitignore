@@ -238,3 +238,5 @@ crash.log
 
 # docs
 docs/notes/
+# Terraform local config (account id, e-mail)
+infra/backend.hcl

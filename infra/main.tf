@@ -6,7 +6,6 @@ resource "random_id" "suffix" {
 resource "aws_s3_bucket" "lab" {
   bucket        = "${var.project}-${random_id.suffix.hex}"
   force_destroy = true
-  tags          = { project = var.project }
 }
 
 resource "aws_s3_bucket_public_access_block" "lab" {
