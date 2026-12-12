@@ -94,6 +94,8 @@ def build_bars(trades: DataFrame) -> DataFrame:
         F.sum("quantity").alias("volume"),
         F.count("*").alias("trade_count"),
         (F.sum(F.col("price") * F.col("quantity")) / F.sum("quantity")).alias("vwap"),
+        F.sum(F.when(~F.col("is_buyer_maker"), F.col("quantity")).otherwise(0)).alias("buy_volume"),
+        F.sum(F.when(F.col("is_buyer_maker"), F.col("quantity")).otherwise(0)).alias("sell_volume"),
     )
 
 

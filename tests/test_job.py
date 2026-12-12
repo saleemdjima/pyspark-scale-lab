@@ -2,11 +2,12 @@
 
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DecimalType, LongType, StringType, StructField, StructType
+from pyspark.sql.types import BooleanType, DecimalType, LongType, StringType, StructField, StructType
 
 from pyspark_scale_lab.job import build_bars, validate_trades, with_time_columns
 
@@ -21,14 +22,38 @@ TRADES_SCHEMA = StructType(
         StructField("event_time_us", LongType(), False),
         StructField("price", DecimalType(20, 8), False),
         StructField("quantity", DecimalType(20, 8), False),
+        StructField("is_buyer_maker", BooleanType(), True),
     ]
 )
 
 
-def make_trades(spark: SparkSession, rows: list[tuple[str, int, int, str, str]]) -> DataFrame:
-    """Build a trades DataFrame from (symbol, trade_id, event_time_us, price, quantity) tuples."""
-    typed = [(s, tid, t, Decimal(p), Decimal(q)) for s, tid, t, p, q in rows]
+def to_trade_row(
+    symbol: str, trade_id: int, event_time_us: int, price: str, quantity: str, is_buyer_maker: bool = None
+) -> tuple[str, int, int, Decimal, Decimal, bool]:
+    """Convert a tuple of strings to a typed trade row."""
+    return (symbol, trade_id, event_time_us, Decimal(price), Decimal(quantity), is_buyer_maker)
+
+
+def make_trades(spark: SparkSession, rows: list[tuple[Any, ...]]) -> DataFrame:
+    """Create a DataFrame of trades from a list of tuples, with the correct schema and time columns."""
+    typed = [to_trade_row(*row) for row in rows]
     return with_time_columns(spark.createDataFrame(typed, TRADES_SCHEMA))
+
+
+def test_buy_and_sell_volume_split_by_aggressor(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1", True),
+            ("BTCUSDT", 2, DAY_START_US, "101", "2", False),  # buyer is maker
+            ("BTCUSDT", 3, DAY_START_US, "102", "3", True),
+            ("BTCUSDT", 4, DAY_START_US, "103", "4", False),
+        ],
+    )
+    bar = build_bars(trades).collect()[0]
+
+    assert bar["buy_volume"] == Decimal("6")
+    assert bar["sell_volume"] == Decimal("4")
 
 
 def test_ohlc_is_deterministic_on_timestamp_ties(spark: SparkSession) -> None:
