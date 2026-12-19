@@ -2,50 +2,21 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
 
 import pytest
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType, DecimalType, LongType, StringType, StructField, StructType
 
-from pyspark_scale_lab.job import build_bars, validate_trades, with_time_columns
-
-# 2025-01-01T00:00:00Z in microseconds since epoch
-DAY_START_US = 1_735_689_600_000_000
-SECOND_US = 1_000_000
-
-TRADES_SCHEMA = StructType(
-    [
-        StructField("symbol", StringType(), False),
-        StructField("trade_id", LongType(), False),
-        StructField("event_time_us", LongType(), False),
-        StructField("price", DecimalType(20, 8), False),
-        StructField("quantity", DecimalType(20, 8), False),
-        StructField("is_buyer_maker", BooleanType(), True),
-    ]
-)
-
-
-def to_trade_row(
-    symbol: str, trade_id: int, event_time_us: int, price: str, quantity: str, is_buyer_maker: bool = None
-) -> tuple[str, int, int, Decimal, Decimal, bool]:
-    """Convert a tuple of strings to a typed trade row."""
-    return (symbol, trade_id, event_time_us, Decimal(price), Decimal(quantity), is_buyer_maker)
-
-
-def make_trades(spark: SparkSession, rows: list[tuple[Any, ...]]) -> DataFrame:
-    """Create a DataFrame of trades from a list of tuples, with the correct schema and time columns."""
-    typed = [to_trade_row(*row) for row in rows]
-    return with_time_columns(spark.createDataFrame(typed, TRADES_SCHEMA))
+from pyspark_scale_lab.job import build_bars, validate_trades
+from tests.factories import DAY_START_US, SECOND_US, make_trades
 
 
 def test_buy_and_sell_volume_split_by_aggressor(spark: SparkSession) -> None:
     trades = make_trades(
         spark,
         [
-            ("BTCUSDT", 1, DAY_START_US, "100", "1", True),
-            ("BTCUSDT", 2, DAY_START_US, "101", "2", False),  # buyer is maker
+            ("BTCUSDT", 1, DAY_START_US, "100", "1", True),  # buyer is maker: aggressive sell
+            ("BTCUSDT", 2, DAY_START_US, "101", "2", False),  # buyer is taker: aggressive buy
             ("BTCUSDT", 3, DAY_START_US, "102", "3", True),
             ("BTCUSDT", 4, DAY_START_US, "103", "4", False),
         ],

@@ -1,0 +1,26 @@
+import pytest
+from pyspark.sql import SparkSession
+
+from pyspark_scale_lab.features import add_returns
+from pyspark_scale_lab.job import build_bars
+from tests.factories import DAY_START_US, SECOND_US, make_trades
+
+MINUTE_US = 60 * SECOND_US
+
+
+def test_returns_use_previous_close_of_same_symbol(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1"),
+            ("BTCUSDT", 2, DAY_START_US + MINUTE_US, "110", "1"),
+            ("BTCUSDT", 3, DAY_START_US + 2 * MINUTE_US, "99", "1"),
+            ("ETHUSDT", 4, DAY_START_US + MINUTE_US, "50", "1"),
+        ],
+    )
+    rows = add_returns(build_bars(trades)).orderBy("symbol", "minute").collect()
+
+    assert rows[0]["ret_1m"] is None
+    assert rows[1]["ret_1m"] == pytest.approx(0.10)
+    assert rows[2]["ret_1m"] == pytest.approx(-0.10)
+    assert rows[3]["ret_1m"] is None
