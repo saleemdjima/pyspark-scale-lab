@@ -1,7 +1,9 @@
+from decimal import Decimal
+
 import pytest
 from pyspark.sql import SparkSession
 
-from pyspark_scale_lab.features import add_returns
+from pyspark_scale_lab.features import add_returns, add_rolling_vwap
 from pyspark_scale_lab.job import build_bars
 from tests.factories import DAY_START_US, SECOND_US, make_trades
 
@@ -24,3 +26,17 @@ def test_returns_use_previous_close_of_same_symbol(spark: SparkSession) -> None:
     assert rows[1]["ret_1m"] == pytest.approx(0.10)
     assert rows[2]["ret_1m"] == pytest.approx(-0.10)
     assert rows[3]["ret_1m"] is None
+
+
+def test_rolling_vwap_uses_time_range_not_row_count(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1"),
+            ("BTCUSDT", 2, DAY_START_US + MINUTE_US, "200", "1"),
+            ("BTCUSDT", 3, DAY_START_US + 10 * MINUTE_US, "300", "2"),  # 9-minute gap
+        ],
+    )
+    rows = add_rolling_vwap(build_bars(trades)).orderBy("minute").collect()
+
+    assert [r["vwap_5m"] for r in rows] == [Decimal("100"), Decimal("150"), Decimal("300")]
