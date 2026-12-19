@@ -22,3 +22,9 @@ def add_rolling_vwap(bars: DataFrame, minutes: int = 5) -> DataFrame:
     """Volume-weigted averqge price over a time range, robust to minutes without trades."""
     w = trailing_minutes(minutes)
     return bars.withColumn(f"vwap_{minutes}m", F.sum("notional").over(w) / F.sum("volume").over(w))
+
+
+def add_realized_vol(bars: DataFrame, minutes: int = 15) -> DataFrame:
+    """Square root of the sum of squared 1-minute returns over the last n minutes. Needs ret_1m."""
+    w = trailing_minutes(minutes)
+    return bars.withColumn(f"rv_{minutes}m", F.sqrt(F.sum(F.col("ret_1m") ** 2).over(w)))
