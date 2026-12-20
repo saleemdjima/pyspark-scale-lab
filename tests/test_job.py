@@ -4,31 +4,27 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DecimalType, LongType, StringType, StructField, StructType
 
-from pyspark_scale_lab.job import build_bars, validate_trades, with_time_columns
-
-# 2025-01-01T00:00:00Z in microseconds since epoch
-DAY_START_US = 1_735_689_600_000_000
-SECOND_US = 1_000_000
-
-TRADES_SCHEMA = StructType(
-    [
-        StructField("symbol", StringType(), False),
-        StructField("trade_id", LongType(), False),
-        StructField("event_time_us", LongType(), False),
-        StructField("price", DecimalType(20, 8), False),
-        StructField("quantity", DecimalType(20, 8), False),
-    ]
-)
+from pyspark_scale_lab.job import build_bars, validate_trades
+from tests.factories import DAY_START_US, SECOND_US, make_trades
 
 
-def make_trades(spark: SparkSession, rows: list[tuple[str, int, int, str, str]]) -> DataFrame:
-    """Build a trades DataFrame from (symbol, trade_id, event_time_us, price, quantity) tuples."""
-    typed = [(s, tid, t, Decimal(p), Decimal(q)) for s, tid, t, p, q in rows]
-    return with_time_columns(spark.createDataFrame(typed, TRADES_SCHEMA))
+def test_buy_and_sell_volume_split_by_aggressor(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1", True),  # buyer is maker: aggressive sell
+            ("BTCUSDT", 2, DAY_START_US, "101", "2", False),  # buyer is taker: aggressive buy
+            ("BTCUSDT", 3, DAY_START_US, "102", "3", True),
+            ("BTCUSDT", 4, DAY_START_US, "103", "4", False),
+        ],
+    )
+    bar = build_bars(trades).collect()[0]
+
+    assert bar["buy_volume"] == Decimal("6")
+    assert bar["sell_volume"] == Decimal("4")
 
 
 def test_ohlc_is_deterministic_on_timestamp_ties(spark: SparkSession) -> None:
