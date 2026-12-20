@@ -11,6 +11,7 @@ from pyspark_scale_lab.features import (
     add_realized_vol,
     add_returns,
     add_rolling_vwap,
+    add_trade_intensity,
     resample_bars,
     top_minutes_by_volume,
 )
@@ -135,3 +136,19 @@ def test_hourly_bars_take_first_open_last_close_and_recompute_vwap(spark: SparkS
     assert (first["high"], first["low"]) == (Decimal("200"), Decimal("100"))
     assert first["volume"] == Decimal("4")
     assert first["vwap"] == Decimal("175")
+
+
+def test_trade_intensity_uses_window_totals(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1"),
+            ("BTCUSDT", 2, DAY_START_US + SECOND_US, "100", "1"),
+            ("BTCUSDT", 3, DAY_START_US + 2 * SECOND_US, "100", "1"),
+            ("BTCUSDT", 4, DAY_START_US + MINUTE_US, "100", "5"),
+        ],
+    )
+    rows = add_trade_intensity(build_bars(trades)).orderBy("minute").collect()
+
+    assert [r["trades_per_min_5m"] for r in rows] == pytest.approx([0.6, 0.8])  # 3/5, then 4/5
+    assert [r["avg_trade_size_5m"] for r in rows] == pytest.approx([1.0, 2.0])  # 8/4, not the mean of 1 and 5

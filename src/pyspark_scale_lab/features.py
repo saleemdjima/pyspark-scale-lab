@@ -19,7 +19,7 @@ def trailing_minutes(n: int) -> WindowSpec:
 
 
 def add_rolling_vwap(bars: DataFrame, minutes: int = 5) -> DataFrame:
-    """Volume-weigted averqge price over a time range, robust to minutes without trades."""
+    """Volume-weigted average price over a time range, robust to minutes without trades."""
     w = trailing_minutes(minutes)
     return bars.withColumn(f"vwap_{minutes}m", F.sum("notional").over(w) / F.sum("volume").over(w))
 
@@ -70,4 +70,14 @@ def resample_bars(bars: DataFrame, unit: str = "hour") -> DataFrame:
             F.sum("sell_volume").alias("sell_volume"),
         )
         .withColumn("vwap", F.col("notional") / F.col("volume"))
+    )
+
+
+# trade intensity
+def add_trade_intensity(bars: DataFrame, minutes: int = 5) -> DataFrame:
+    """Trades per minute and average trade size over the last n minutes, to spot bursts of activity."""
+    w = trailing_minutes(minutes)
+    trades = F.sum("trade_count").over(w)
+    return bars.withColumn(f"trades_per_min_{minutes}m", (trades / minutes).cast("double")).withColumn(
+        f"avg_trade_size_{minutes}m", (F.sum("volume").over(w) / trades).cast("double")
     )
