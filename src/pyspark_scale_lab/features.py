@@ -28,3 +28,20 @@ def add_realized_vol(bars: DataFrame, minutes: int = 15) -> DataFrame:
     """Square root of the sum of squared 1-minute returns over the last n minutes. Needs ret_1m."""
     w = trailing_minutes(minutes)
     return bars.withColumn(f"rv_{minutes}m", F.sqrt(F.sum(F.col("ret_1m") ** 2).over(w)))
+
+
+def add_imbalance(bars: DataFrame, minutes: int = 5) -> DataFrame:
+    """Order-flow imbalance in [-1, 1]: (aggressive buys - aggressive selles) / total, over the last n minutes."""
+    w = trailing_minutes(minutes)
+    buys = F.sum("buy_volume").over(w)
+    sells = F.sum("sell_volume").over(w)
+    return bars.withColumn(f"imbalance_{minutes}m", ((buys - sells) / (buys + sells)).cast("double"))
+
+
+def add_gaps(bars: DataFrame) -> DataFrame:
+    """Number of missing minutes before and after each bar of the same symbol."""
+    w = by_symbol()
+    sec = F.col("minute").cast("long")
+    return bars.withColumn("missing_before", ((sec - F.lag(sec).over(w)) / 60 - 1).cast("int")).withColumn(
+        "missing_after", ((F.lead(sec).over(w) - sec) / 60 - 1).cast("int")
+    )
