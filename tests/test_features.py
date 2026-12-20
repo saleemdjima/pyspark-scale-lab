@@ -3,8 +3,17 @@ from decimal import Decimal
 
 import pytest
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
-from pyspark_scale_lab.features import add_gaps, add_imbalance, add_realized_vol, add_returns, add_rolling_vwap
+from pyspark_scale_lab.features import (
+    add_gaps,
+    add_imbalance,
+    add_realized_vol,
+    add_returns,
+    add_rolling_vwap,
+    resample_bars,
+    top_minutes_by_volume,
+)
 from pyspark_scale_lab.job import build_bars
 from tests.factories import DAY_START_US, SECOND_US, make_trades
 
@@ -74,7 +83,7 @@ def test_imbalance_sums_buys_and_sells_over_the_window(spark: SparkSession) -> N
     assert rows[1]["imbalance_5m"] == pytest.approx(0.0)  # (3 - 5) / 6
 
 
-def test_gqps_count_missing_minutes_on_both_sides(spark: SparkSession) -> None:
+def test_gaps_count_missing_minutes_on_both_sides(spark: SparkSession) -> None:
     trades = make_trades(
         spark,
         [
@@ -87,3 +96,42 @@ def test_gqps_count_missing_minutes_on_both_sides(spark: SparkSession) -> None:
 
     assert [r["missing_before"] for r in rows] == [None, 0, 3]
     assert [r["missing_after"] for r in rows] == [0, 3, None]
+
+
+def test_top_minutes_break_volume_ties_by_earlier_minute(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "5"),
+            ("BTCUSDT", 2, DAY_START_US + MINUTE_US, "100", "1"),
+            ("BTCUSDT", 3, DAY_START_US + 2 * MINUTE_US, "100", "5"),
+            ("BTCUSDT", 4, DAY_START_US + 3 * MINUTE_US, "100", "5"),  # tied, but cut by n=2
+        ],
+    )
+    rows = (
+        top_minutes_by_volume(build_bars(trades), n=2)
+        .select(F.date_format("minute", "HH:mm").alias("hhmm"), "volume_rank")
+        .orderBy("volume_rank")
+        .collect()
+    )
+
+    assert [(r["hhmm"], r["volume_rank"]) for r in rows] == [("00:00", 1), ("00:02", 2)]
+
+
+def test_hourly_bars_take_first_open_last_close_and_recompute_vwap(spark: SparkSession) -> None:
+    trades = make_trades(
+        spark,
+        [
+            ("BTCUSDT", 1, DAY_START_US, "100", "1"),
+            ("BTCUSDT", 2, DAY_START_US + 59 * MINUTE_US, "200", "3"),
+            ("BTCUSDT", 3, DAY_START_US + 60 * MINUTE_US, "50", "1"),  # next hour
+        ],
+    )
+    rows = resample_bars(build_bars(trades)).orderBy("bucket").collect()
+
+    assert len(rows) == 2
+    first = rows[0]
+    assert (first["open"], first["close"]) == (Decimal("100"), Decimal("200"))
+    assert (first["high"], first["low"]) == (Decimal("200"), Decimal("100"))
+    assert first["volume"] == Decimal("4")
+    assert first["vwap"] == Decimal("175")

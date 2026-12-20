@@ -45,3 +45,29 @@ def add_gaps(bars: DataFrame) -> DataFrame:
     return bars.withColumn("missing_before", ((sec - F.lag(sec).over(w)) / 60 - 1).cast("int")).withColumn(
         "missing_after", ((F.lead(sec).over(w) - sec) / 60 - 1).cast("int")
     )
+
+
+def top_minutes_by_volume(bars: DataFrame, n: int = 3) -> DataFrame:
+    """The n busiest minutes of each symbol and day. Ties go to the earlier minute."""
+    w = Window.partitionBy("symbol", "trade_date").orderBy(F.desc("volume"), "minute")
+    return bars.withColumn("volume_rank", F.row_number().over(w)).filter(F.col("volume_rank") <= n)
+
+
+def resample_bars(bars: DataFrame, unit: str = "hour") -> DataFrame:
+    """Roll 1-minute bars up to hour or day bars. Additive columns are summed, VWAP is recomputed."""
+    return (
+        bars.withColumn("bucket", F.date_trunc(unit, "minute"))
+        .groupBy("symbol", "bucket")
+        .agg(
+            F.min_by("open", "minute").alias("open"),
+            F.max("high").alias("high"),
+            F.min("low").alias("low"),
+            F.max_by("close", "minute").alias("close"),
+            F.sum("volume").alias("volume"),
+            F.sum("notional").alias("notional"),
+            F.sum("trade_count").alias("trade_count"),
+            F.sum("buy_volume").alias("buy_volume"),
+            F.sum("sell_volume").alias("sell_volume"),
+        )
+        .withColumn("vwap", F.col("notional") / F.col("volume"))
+    )
