@@ -2,12 +2,13 @@
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from pyspark_scale_lab.job import build_bars, validate_trades
+from pyspark_scale_lab.job import build_bars, read_trades, validate_trades
 from tests.factories import DAY_START_US, SECOND_US, make_trades
 
 
@@ -139,3 +140,26 @@ def test_validate_rejects_non_positive_values(spark: SparkSession, price: str, q
 def test_validate_rejects_empty_input(spark: SparkSession) -> None:
     with pytest.raises(ValueError, match="empty input"):
         validate_trades(make_trades(spark, []))
+
+
+def test_validate_rejects_null_event_time(spark: SparkSession) -> None:
+    trades = make_trades(spark, [("BTCUSDT", 1, DAY_START_US, "100", "1")]).withColumn(
+        "event_time_us", F.lit(None).cast("long")
+    )
+
+    with pytest.raises(ValueError, match="null event_time_us"):
+        validate_trades(trades)
+
+
+def test_read_trades_takes_symbol_from_parent_directory(spark: SparkSession, tmp_path: Path) -> None:
+    folder = tmp_path / "BTCUSDT"
+    folder.mkdir()
+    # Binance columns: trade_id, price, quantity, quote_qty, time, is_buyer_maker, is_best_match
+    (folder / "BTCUSDT-trades-2025-01.csv").write_text(f"1,100.5,2,201,{DAY_START_US},true,true\n")
+
+    [row] = read_trades(spark, str(tmp_path), has_header=False).collect()
+
+    assert row["symbol"] == "BTCUSDT"
+    assert row["price"] == Decimal("100.5")
+    assert row["is_buyer_maker"] is True
+    assert row["trade_date"] == date(2025, 1, 1)
