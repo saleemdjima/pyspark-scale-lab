@@ -29,7 +29,7 @@ dev = [
 ]
 
 [tool.ruff]
-# Exclude 
+# Exclude
 exclude = [
     ".bzr",
     ".direnv",
@@ -71,7 +71,7 @@ select = [
     "UP",  # pyupgrade
 ]
 
-# For third party library 
+# For third party library
 [tool.ruff.lint.isort]
 known-third-party = ["airflow"]
 
@@ -121,7 +121,7 @@ explicit_package_bases = true
 
 [tool.coverage.run]
 source = ["pyspark_scale_lab"]
-branch = true 
+branch = true
 
 [tool.coverage.report]
 show_missing = true

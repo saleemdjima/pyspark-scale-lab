@@ -26,3 +26,14 @@ provider "aws" {
     tags = { project = var.project }
   }
 }
+
+# Second provider for the disaster-recovery region, with the same account guard and tags.
+provider "aws" {
+  alias               = "replica"
+  region              = var.replica_region
+  allowed_account_ids = [var.aws_account_id]
+
+  default_tags {
+    tags = { project = var.project }
+  }
+}

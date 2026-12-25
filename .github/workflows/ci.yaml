@@ -51,3 +51,20 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false
       - run: terraform validate
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+      - name: IaC scan (Checkov)
+        run: uvx checkov==3.4.17 -d . --compact --quiet
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

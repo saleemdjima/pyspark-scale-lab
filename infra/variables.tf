@@ -24,3 +24,9 @@ variable "budget_thresholds_usd" {
   type        = list(number)
   default     = [50, 100, 150]
 }
+
+variable "replica_region" {
+  description = "Disaster-recovery region for replicated data"
+  type        = string
+  default     = "eu-west-1"
+}

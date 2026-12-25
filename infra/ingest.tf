@@ -35,6 +35,18 @@ data "aws_iam_policy_document" "ingest_perms" {
       values   = ["raw/*"]
     }
   }
+
+  statement {
+    sid       = "UseLabKey"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.lab.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.region}.amazonaws.com"]
+    }
+  }
 }
 
 # Attach the S3 permissions to the role.
@@ -58,13 +70,30 @@ resource "aws_iam_instance_profile" "ingest" {
 
 
 #
-## Network and AMI 
-# 
+## Network and AMI
+#
 
 
 # Default VPC of the account.
 data "aws_vpc" "default" {
   default = true
+}
+
+# Main route table of the default VPC, used by its default subnets.
+data "aws_route_table" "default_main" {
+  vpc_id = data.aws_vpc.default.id
+  filter {
+    name   = "association.main"
+    values = ["true"]
+  }
+}
+
+# Gateway endpoint: S3 traffic from the VPC stays on the AWS network instead of the internet. Free.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = data.aws_vpc.default.id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [data.aws_route_table.default_main.id]
 }
 
 # Default subnets: public, so the instance reaches Binance, S3 and SSM without a NAT gateway.
@@ -93,7 +122,7 @@ resource "aws_security_group" "ingest" {
 
 resource "aws_vpc_security_group_egress_rule" "ingest_https" {
   security_group_id = aws_security_group.ingest.id
-  description       = "Binance, S3 and SSM over HTTPS"
+  description       = "Binance and SSM over HTTPS; S3 goes through the VPC endpoint"
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
@@ -103,7 +132,7 @@ resource "aws_vpc_security_group_egress_rule" "ingest_https" {
 
 #
 ## Ingestion instance
-# 
+#
 
 variable "ingest_enabled" {
   description = "Create the one-shot ingestion instance"
@@ -134,6 +163,7 @@ resource "aws_instance" "ingest" {
   root_block_device {
     volume_size = 100
     volume_type = "gp3"
+    encrypted   = true
   }
 
   metadata_options {
