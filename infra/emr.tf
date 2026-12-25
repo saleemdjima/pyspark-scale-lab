@@ -1,5 +1,19 @@
 # EMR Serverless application and execution role.
 
+variable "emr_max_capacity" {
+  description = "Ceiling for all running jobs of the Spark application (account quota is 64 vCPU)"
+  type = object({
+    cpu    = string
+    memory = string
+    disk   = string
+  })
+  default = {
+    cpu    = "32 vCPU"
+    memory = "128 GB"
+    disk   = "1000 GB"
+  }
+}
+
 variable "emr_release" {
   description = "EMR Serverless release label used by the Spark application"
   type        = string
@@ -109,6 +123,13 @@ resource "aws_emrserverless_application" "spark" {
   auto_stop_configuration {
     enabled              = true
     idle_timeout_minutes = 15
+  }
+
+  # Hard ceiling on what all running jobs of this application may use at once.
+  maximum_capacity {
+    cpu    = var.emr_max_capacity.cpu
+    memory = var.emr_max_capacity.memory
+    disk   = var.emr_max_capacity.disk
   }
 }
 

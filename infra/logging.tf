@@ -54,6 +54,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "logs" {
 }
 
 # Only the S3 logging service may write, and only logs coming from the lab bucket of this account.
+# Any request that is not HTTPS with TLS 1.2 or newer is refused.
 data "aws_iam_policy_document" "logs_delivery" {
   statement {
     sid       = "S3ServerAccessLogsDelivery"
@@ -74,6 +75,38 @@ data "aws_iam_policy_document" "logs_delivery" {
       test     = "StringEquals"
       variable = "aws:SourceAccount"
       values   = [var.aws_account_id]
+    }
+  }
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.logs.arn, "${aws_s3_bucket.logs.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+  statement {
+    sid       = "DenyTlsOlderThan12"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.logs.arn, "${aws_s3_bucket.logs.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "NumericLessThan"
+      variable = "s3:TlsVersion"
+      values   = ["1.2"]
     }
   }
 }

@@ -61,6 +61,48 @@ resource "aws_s3_bucket" "replica" {
   force_destroy = true
 }
 
+# Refuse any request to the replica that is not HTTPS with TLS 1.2 or newer.
+data "aws_iam_policy_document" "replica_bucket" {
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.replica.arn, "${aws_s3_bucket.replica.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+  statement {
+    sid       = "DenyTlsOlderThan12"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.replica.arn, "${aws_s3_bucket.replica.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "NumericLessThan"
+      variable = "s3:TlsVersion"
+      values   = ["1.2"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "replica" {
+  provider = aws.replica
+  bucket   = aws_s3_bucket.replica.id
+  policy   = data.aws_iam_policy_document.replica_bucket.json
+}
+
 resource "aws_s3_bucket_public_access_block" "replica" {
   provider                = aws.replica
   bucket                  = aws_s3_bucket.replica.id

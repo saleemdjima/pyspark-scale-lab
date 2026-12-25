@@ -27,7 +27,7 @@ provider "aws" {
   }
 }
 
-# Second provider for the disaster-recovery region, with the same account guard and tags. 
+# Second provider for the disaster-recovery region, with the same account guard and tags.
 provider "aws" {
   alias               = "replica"
   region              = var.replica_region

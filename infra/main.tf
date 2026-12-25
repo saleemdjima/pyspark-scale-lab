@@ -27,6 +27,52 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "lab" {
   }
 }
 
+# Refuse any request to the lab bucket that is not HTTPS with TLS 1.2 or newer.
+data "aws_iam_policy_document" "lab_bucket" {
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.lab.arn, "${aws_s3_bucket.lab.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+  statement {
+    sid       = "DenyTlsOlderThan12"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.lab.arn, "${aws_s3_bucket.lab.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "NumericLessThan"
+      variable = "s3:TlsVersion"
+      values   = ["1.2"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "lab" {
+  bucket = aws_s3_bucket.lab.id
+  policy = data.aws_iam_policy_document.lab_bucket.json
+}
+
+# Every new EBS volume in this region is encrypted, whoever creates it.
+resource "aws_ebs_encryption_by_default" "region" {
+  enabled = true
+}
+
 # Glue configuration
 resource "aws_glue_catalog_database" "lab" {
   name = "market_lab"
