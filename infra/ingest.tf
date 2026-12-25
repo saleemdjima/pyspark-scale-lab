@@ -35,6 +35,13 @@ data "aws_iam_policy_document" "ingest_perms" {
       values   = ["raw/*"]
     }
   }
+
+  statement {
+    sid       = "UseLabKey"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.lab.arn]
+  }
 }
 
 # Attach the S3 permissions to the role.
@@ -58,8 +65,8 @@ resource "aws_iam_instance_profile" "ingest" {
 
 
 #
-## Network and AMI 
-# 
+## Network and AMI
+#
 
 
 # Default VPC of the account.
@@ -103,7 +110,7 @@ resource "aws_vpc_security_group_egress_rule" "ingest_https" {
 
 #
 ## Ingestion instance
-# 
+#
 
 variable "ingest_enabled" {
   description = "Create the one-shot ingestion instance"

@@ -52,6 +52,12 @@ data "aws_iam_policy_document" "emr_exec_perms" {
     actions   = ["glue:GetDatabase", "glue:GetDatabases", "glue:GetTable", "glue:GetTables", "glue:GetPartitions"]
     resources = ["*"]
   }
+  statement {
+    sid       = "UseLabKey"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.lab.arn]
+  }
 }
 
 # Attach the execution permissions to the EMR Serverless role.
