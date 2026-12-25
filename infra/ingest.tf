@@ -141,10 +141,10 @@ variable "ingest_enabled" {
 }
 
 locals {
+  # One symbol per line in config/symbols.txt; blank lines and # comments are skipped.
   ingest_symbols = [
-    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT",
-    "TRXUSDT", "LINKUSDT", "AVAXUSDT", "SUIUSDT", "LTCUSDT", "DOTUSDT", "BCHUSDT",
-    "PEPEUSDT", "SHIBUSDT", "NEARUSDT", "UNIUSDT", "AAVEUSDT", "TONUSDT",
+    for line in split("\n", file("${path.module}/../config/symbols.txt")) : trimspace(line)
+    if trimspace(line) != "" && !startswith(trimspace(line), "#")
   ]
   ingest_periods = [for m in range(1, 13) : format("2025-%02d", m)]
 }

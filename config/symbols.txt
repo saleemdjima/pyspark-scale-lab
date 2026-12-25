@@ -1,0 +1,22 @@
+# Binance spot pairs used by the pipeline, one per line.
+# Read by Terraform (infra/ingest.tf), the shell scripts and Python. Order is kept.
+BTCUSDT
+ETHUSDT
+SOLUSDT
+BNBUSDT
+XRPUSDT
+DOGEUSDT
+ADAUSDT
+TRXUSDT
+LINKUSDT
+AVAXUSDT
+SUIUSDT
+LTCUSDT
+DOTUSDT
+BCHUSDT
+PEPEUSDT
+SHIBUSDT
+NEARUSDT
+UNIUSDT
+AAVEUSDT
+TONUSDT
