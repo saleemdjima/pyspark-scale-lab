@@ -24,39 +24,71 @@ resource "aws_iam_role" "emr_exec" {
   assume_role_policy = data.aws_iam_policy_document.emr_assume.json
 }
 
-# Grant access to the lab bucket, CloudWatch Logs, and the optional Glue catalog.
+# Least privilege: read-only on inputs, read/write only where the job writes.
 data "aws_iam_policy_document" "emr_exec_perms" {
   statement {
-    sid    = "S3ReadWrite"
+    sid       = "ListLabPrefixes"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.lab.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["raw/*", "code/*", "curated/*", "runs/*"]
+    }
+  }
+  statement {
+    sid       = "ReadInputs"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.lab.arn}/raw/*", "${aws_s3_bucket.lab.arn}/code/*"]
+  }
+  statement {
+    sid       = "WriteOutputs"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+    resources = ["${aws_s3_bucket.lab.arn}/curated/*", "${aws_s3_bucket.lab.arn}/runs/*"]
+  }
+  statement {
+    sid    = "WriteJobLogs"
     effect = "Allow"
     actions = [
-      "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
+      "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams",
     ]
     resources = [
-      aws_s3_bucket.lab.arn,
-      "${aws_s3_bucket.lab.arn}/*",
+      "arn:aws:logs:${var.region}:${var.aws_account_id}:log-group:/aws/emr-serverless/*",
+      "arn:aws:logs:${var.region}:${var.aws_account_id}:log-group:/aws/emr-serverless/*:log-stream:*",
     ]
   }
   statement {
-    sid    = "Logs"
+    sid       = "FindLogGroups"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["arn:aws:logs:${var.region}:${var.aws_account_id}:log-group:*"]
+  }
+  statement {
+    sid    = "GlueMarketLab"
     effect = "Allow"
     actions = [
-      "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents",
-      "logs:DescribeLogStreams", "logs:DescribeLogGroups",
+      "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:CreateTable", "glue:UpdateTable",
+      "glue:GetPartitions",
     ]
-    resources = ["arn:aws:logs:*:*:*"]
-  }
-  statement {
-    sid       = "GlueReadOptional"
-    effect    = "Allow"
-    actions   = ["glue:GetDatabase", "glue:GetDatabases", "glue:GetTable", "glue:GetTables", "glue:GetPartitions"]
-    resources = ["*"]
+    resources = [
+      "arn:aws:glue:${var.region}:${var.aws_account_id}:catalog",
+      "arn:aws:glue:${var.region}:${var.aws_account_id}:database/${aws_glue_catalog_database.lab.name}",
+      "arn:aws:glue:${var.region}:${var.aws_account_id}:table/${aws_glue_catalog_database.lab.name}/*",
+    ]
   }
   statement {
     sid       = "UseLabKey"
     effect    = "Allow"
     actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
     resources = [aws_kms_key.lab.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.region}.amazonaws.com"]
+    }
   }
 }
 

@@ -1,12 +1,50 @@
 # Disaster-recovery copy of curated data and access logs in another region.
 
+# Same key policy as the lab key, for the replica region; Encrypt is needed by S3 replication.
+data "aws_iam_policy_document" "kms_replica" {
+  # checkov:skip=CKV_AWS_109: Key policy: Resource "*" means this key only; Checkov evaluates it as an identity policy.
+  # checkov:skip=CKV_AWS_111: Key policy: Resource "*" means this key only; Checkov evaluates it as an identity policy.
+  # checkov:skip=CKV_AWS_356: Key policy: Resource "*" means this key only; Checkov evaluates it as an identity policy.
+  statement {
+    sid    = "KeyAdministration"
+    effect = "Allow"
+    actions = [
+      "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*", "kms:Update*",
+      "kms:Revoke*", "kms:Disable*", "kms:Get*", "kms:Delete*", "kms:TagResource", "kms:UntagResource",
+      "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion", "kms:RotateKeyOnDemand",
+    ]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${var.aws_account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "UseThroughS3Only"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${var.aws_account_id}:root"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.replica_region}.amazonaws.com"]
+    }
+  }
+}
+
 # A KMS key belongs to one region: the replica needs its own key.
 resource "aws_kms_key" "replica" {
   provider                = aws.replica
   description             = "${var.project} replica data key"
   enable_key_rotation     = true
   deletion_window_in_days = 7
-  policy                  = data.aws_iam_policy_document.kms_lab.json
+  policy                  = data.aws_iam_policy_document.kms_replica.json
 }
 
 resource "aws_kms_alias" "replica" {
