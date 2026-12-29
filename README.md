@@ -99,12 +99,12 @@ snapshot kept under `raw/ref/`. Previous versions stay reachable as Iceberg snap
 
 Loaded so far: January to March 2025 in silver, January in gold.
 
-| Run | Rows | Files | Duration | Cost |
-|---|---|---|---|---|
-| silver, January | 812,782,836 | 37 (3.14 GB) | 229 s | ≈ 0.30 $ |
-| silver, February | +747,317,096 | 64 | 238 s | ≈ 0.30 $ |
-| silver, March | +605,248,166 | 58 | 213 s | ≈ 0.27 $ |
-| gold, January | 892,717 bars | 31 (41.9 MB) | 138 s | ≈ 0.10 $ |
+| Run | Rows | Files | Duration |
+|---|---|---|---|
+| silver, January | 812,782,836 | 37 (3.14 GB) | 229 s |
+| silver, February | +747,317,096 | 64 | 238 s |
+| silver, March | +605,248,166 | 58 | 213 s |
+| gold, January | 892,717 bars | 31 (41.9 MB) | 138 s |
 
 Cross-check: BTCUSDT on 2025-01-08 has 5,171,208 trades in the raw CSV, in silver and in
 gold.
@@ -223,9 +223,3 @@ CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (stri
 `pytest`, `terraform fmt`, `terraform validate` and Checkov. Pre-commit hooks add Bandit,
 gitleaks and private-key detection. IAM policies grant the
 EMR role access to its own prefixes and Glue databases only.
-
-## Cost
-
-AWS usage from November to December 2026, all of it covered by credits, was about 8.20 $.
-S3 storage of the raw CSV accounts for 91 % of it; an EMR job on one month of silver costs
-about 0.30 $.
