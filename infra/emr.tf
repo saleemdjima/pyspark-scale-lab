@@ -1,5 +1,14 @@
 # EMR Serverless application and execution role.
 
+locals {
+  # Glue databases the Spark job may read and write tables in.
+  glue_databases = [
+    aws_glue_catalog_database.lab.name,
+    aws_glue_catalog_database.silver.name,
+    aws_glue_catalog_database.gold.name,
+  ]
+}
+
 variable "emr_max_capacity" {
   description = "Ceiling for all running jobs of the Spark application (account quota is 64 vCPU)"
   type = object({
@@ -17,7 +26,7 @@ variable "emr_max_capacity" {
 variable "emr_release" {
   description = "EMR Serverless release label used by the Spark application"
   type        = string
-  default     = "emr-7.5.0"
+  default     = "emr-spark-8.0.0"
 }
 
 # Allow the EMR Serverless service to assume the Spark execution role.
@@ -81,17 +90,18 @@ data "aws_iam_policy_document" "emr_exec_perms" {
     resources = ["arn:aws:logs:${var.region}:${var.aws_account_id}:log-group:*"]
   }
   statement {
-    sid    = "GlueMarketLab"
+    sid    = "GlueLakehouse"
     effect = "Allow"
     actions = [
       "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:CreateTable", "glue:UpdateTable",
       "glue:GetPartitions",
     ]
-    resources = [
-      "arn:aws:glue:${var.region}:${var.aws_account_id}:catalog",
-      "arn:aws:glue:${var.region}:${var.aws_account_id}:database/${aws_glue_catalog_database.lab.name}",
-      "arn:aws:glue:${var.region}:${var.aws_account_id}:table/${aws_glue_catalog_database.lab.name}/*",
-    ]
+    # Tables only: databases are created by Terraform, never by the job.
+    resources = concat(
+      ["arn:aws:glue:${var.region}:${var.aws_account_id}:catalog"],
+      [for db in local.glue_databases : "arn:aws:glue:${var.region}:${var.aws_account_id}:database/${db}"],
+      [for db in local.glue_databases : "arn:aws:glue:${var.region}:${var.aws_account_id}:table/${db}/*"],
+    )
   }
   statement {
     sid       = "UseLabKey"

@@ -62,9 +62,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Load raw trade CSVs into lab.silver.trades.")
     parser.add_argument("--input", required=True, help="Folder with one subfolder per symbol")
     parser.add_argument("--warehouse", required=True, help="Iceberg warehouse URI, e.g. file:///abs/path")
+    parser.add_argument("--catalog", choices=["hadoop", "glue"], default="hadoop")
     args = parser.parse_args()
 
-    spark = build_spark("silver-trades", args.warehouse, master="local[*]", extra_conf={"spark.driver.memory": "6g"})
+    local = args.catalog == "hadoop"
+    spark = build_spark(
+        "silver-trades",
+        args.warehouse,
+        master="local[*]" if local else None,
+        extra_conf={"spark.driver.memory": "6g"} if local else None,
+    )
     trades = read_trades(spark, args.input, has_header=False)
     validate_trades(trades)  # fail fast before writing anything
 
