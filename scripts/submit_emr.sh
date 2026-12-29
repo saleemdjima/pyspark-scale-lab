@@ -15,8 +15,12 @@ BUCKET="${BUCKET:-$(terraform -chdir=infra output -raw bucket_name)}"
 WAREHOUSE="${WAREHOUSE:-$(terraform -chdir=infra output -raw iceberg_warehouse)}"
 SPARK_CONF="${SPARK_CONF:-}"
 NAME="${NAME:-$MODULE}"
-# Iceberg runtime shipped with the EMR release (1.10.1 on emr-spark-8.0.0), not downloaded.
-ICEBERG_JAR="/usr/share/aws/iceberg/lib/iceberg-spark3-runtime.jar"
+# Iceberg runtime shipped with the EMR release, not downloaded. On emr-spark-8.0.0 this alias points to
+# iceberg-spark-runtime-4.0_2.13-1.10.1-amzn-0.jar (checked by listing /usr/share/aws/iceberg/lib on a worker).
+ICEBERG_JAR="/usr/share/aws/iceberg/lib/iceberg-spark4-runtime.jar"
+# The release defaults to Python 3.11; the project targets 3.13, which the image also ships.
+PYTHON="/usr/bin/python3.13"
+PYTHON_CONF="--conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON=${PYTHON} --conf spark.emr-serverless.driverEnv.PYSPARK_DRIVER_PYTHON=${PYTHON} --conf spark.executorEnv.PYSPARK_PYTHON=${PYTHON}"
 
 if [[ ! -f "src/pyspark_scale_lab/${MODULE}.py" ]]; then
   echo "No module src/pyspark_scale_lab/${MODULE}.py" >&2
@@ -48,7 +52,7 @@ aws s3 cp "$BUILD/pyspark_scale_lab.zip" "${CODE}/pyspark_scale_lab.zip" --only-
 aws s3 cp "src/pyspark_scale_lab/${MODULE}.py" "${CODE}/entry/${MODULE}.py" --only-show-errors
 
 # Job driver as JSON, built by Python so arguments are quoted correctly.
-python3 - "$BUILD/driver.json" "${CODE}/entry/${MODULE}.py" "--py-files ${CODE}/pyspark_scale_lab.zip --conf spark.jars=${ICEBERG_JAR} ${SPARK_CONF}" \
+python3 - "$BUILD/driver.json" "${CODE}/entry/${MODULE}.py" "--py-files ${CODE}/pyspark_scale_lab.zip --conf spark.jars=${ICEBERG_JAR} ${PYTHON_CONF} ${SPARK_CONF}" \
   --catalog glue --warehouse "$WAREHOUSE" "$@" <<'PYEOF'
 import json, sys
 
