@@ -83,8 +83,15 @@ while true; do
   sleep 20
 done
 
+# Billing is filled in a few seconds after the terminal state: retry for up to a minute.
+for _ in 1 2 3 4 5 6; do
+  BILLED="$(aws emr-serverless get-job-run --application-id "$APP" --job-run-id "$RUN" \
+    --query 'jobRun.billedResourceUtilization' --output text)"
+  [[ "$BILLED" != "None" ]] && break
+  sleep 10
+done
 aws emr-serverless get-job-run --application-id "$APP" --job-run-id "$RUN" \
-  --query 'jobRun.{state: state, details: stateDetails, billed: billedResourceUtilization}' --output json
+  --query 'jobRun.{state: state, details: stateDetails, seconds: totalExecutionDurationSeconds, billed: billedResourceUtilization}' --output json
 echo "driver stdout: aws s3 cp ${LOGS}/applications/${APP}/jobs/${RUN}/SPARK_DRIVER/stdout.gz - | gunzip"
 echo "driver stderr: aws s3 cp ${LOGS}/applications/${APP}/jobs/${RUN}/SPARK_DRIVER/stderr.gz - | gunzip | tail -50"
 [[ "$STATE" == "SUCCESS" ]]
