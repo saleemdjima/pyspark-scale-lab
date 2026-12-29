@@ -68,6 +68,7 @@ def main() -> None:
         args.warehouse,
         master="local[*]" if local else None,
         extra_conf={"spark.driver.memory": "6g"} if local else None,
+        catalog=args.catalog,
     )
     create_bars_table(spark, GOLD_BARS)
     rebuild_days(spark, args.start, args.end + timedelta(days=1), SILVER_TRADES, GOLD_BARS)

@@ -71,6 +71,7 @@ def main() -> None:
         args.warehouse,
         master="local[*]" if local else None,
         extra_conf={"spark.driver.memory": "6g"} if local else None,
+        catalog=args.catalog,
     )
     trades = read_trades(spark, args.input, has_header=False)
     validate_trades(trades)  # fail fast before writing anything
