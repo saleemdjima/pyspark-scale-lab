@@ -20,15 +20,22 @@ TRADE_SCHEMA = StructType(
         StructField("price", DecimalType(20, 8), False),
         StructField("quantity", DecimalType(20, 8), False),
         StructField("is_buyer_maker", BooleanType(), True),
+        StructField("is_best_match", BooleanType(), True),
     ]
 )
 
 
 def to_trade_row(
-    symbol: str, trade_id: int, event_time_us: int, price: str, quantity: str, is_buyer_maker: bool = False
-) -> tuple[str, int, int, Decimal, Decimal, bool]:
+    symbol: str,
+    trade_id: int,
+    event_time_us: int,
+    price: str,
+    quantity: str,
+    is_buyer_maker: bool = False,
+    is_best_match: bool = True,
+) -> tuple[str, int, int, Decimal, Decimal, bool, bool]:
     """Convert a tuple of strings to a typed trade row."""
-    return (symbol, trade_id, event_time_us, Decimal(price), Decimal(quantity), is_buyer_maker)
+    return (symbol, trade_id, event_time_us, Decimal(price), Decimal(quantity), is_buyer_maker, is_best_match)
 
 
 def make_trades(spark: SparkSession, rows: list[tuple[Any, ...]]) -> DataFrame:

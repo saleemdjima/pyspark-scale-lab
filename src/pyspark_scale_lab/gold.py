@@ -59,9 +59,17 @@ def main() -> None:
     parser.add_argument("--warehouse", required=True, help="Iceberg warehouse URI, e.g. file:///abs/path")
     parser.add_argument("--start", required=True, type=date.fromisoformat, help="First day, inclusive")
     parser.add_argument("--end", required=True, type=date.fromisoformat, help="Last day, inclusive")
+    parser.add_argument("--catalog", choices=["hadoop", "glue"], default="hadoop")
     args = parser.parse_args()
 
-    spark = build_spark("gold-bars", args.warehouse, master="local[*]", extra_conf={"spark.driver.memory": "6g"})
+    local = args.catalog == "hadoop"
+    spark = build_spark(
+        "gold-bars",
+        args.warehouse,
+        master="local[*]" if local else None,
+        extra_conf={"spark.driver.memory": "6g"} if local else None,
+        catalog=args.catalog,
+    )
     create_bars_table(spark, GOLD_BARS)
     rebuild_days(spark, args.start, args.end + timedelta(days=1), SILVER_TRADES, GOLD_BARS)
     spark.stop()

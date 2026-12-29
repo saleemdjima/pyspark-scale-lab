@@ -2,306 +2,230 @@
 
 ![ci](https://github.com/saleemdjima/pyspark-scale-lab/actions/workflows/ci.yaml/badge.svg)
 
-PySpark Scale Lab turns Binance spot-trade archives into typed trade records and
-one-minute OHLCV bars. The Spark job writes partitioned Parquet files locally
-or to S3, and Terraform defines the AWS resources used to run and query the
-pipeline.
+A batch lakehouse on AWS built from a full year of Binance spot trades: 20 symbols, 2025,
+525 GB of raw CSV. Spark on EMR Serverless writes Apache Iceberg tables registered in the
+Glue catalog; Athena queries them. Every layout and maintenance choice below was measured
+on this data, and the measurements are in this file.
 
-The pipeline covers three symbols, `BTCUSDT`, `ETHUSDT` and `SOLUSDT`, at two
-scales: one day (2025-01-02) for local development, and the full month of
-January 2025 (25.6 GB of CSV) processed on EMR Serverless.
+## Architecture
 
-## How the data moves
+```mermaid
+flowchart LR
+    subgraph SRC["Binance"]
+        direction TB
+        archives["Monthly trade archives<br/>20 symbols, 2025"]
+        api["exchangeInfo API<br/>symbol rules"]
+    end
 
-```text
-Binance daily archives
-        |
-        v
-CSV files grouped by symbol
-        |
-        v
-PySpark validation and transformation
-        |
-        +--> normalized trades
-        |
-        +--> 1-minute OHLCV bars
-        |
-        v
-Partitioned Parquet in local storage or S3
-        |
-        v
-Amazon Athena through a Glue database
+    subgraph LAKE["Amazon S3 · KMS-encrypted"]
+        direction TB
+        raw[("raw/<br/>525 GB CSV, byte for byte")]
+        subgraph ICE["Apache Iceberg tables · AWS Glue Data Catalog"]
+            direction TB
+            silver[("silver.trades<br/>2.17 B rows · days(event_ts)<br/>sorted by symbol, event_ts")]
+            gold[("gold.bars_1m<br/>1-minute OHLCV, VWAP")]
+            ref[("ref.symbols<br/>tick size, lot size")]
+        end
+    end
+
+    subgraph EMR["Amazon EMR Serverless · Spark 4.0"]
+        direction TB
+        jsilver["silver.py<br/>insert-only MERGE"]
+        jgold["gold.py<br/>rebuild whole days"]
+        jref["ref.py<br/>replace snapshot"]
+    end
+
+    ec2["Amazon EC2<br/>download, checksum, unzip"]
+    athena["Amazon Athena<br/>1 GiB scan cutoff per query"]
+
+    archives --> ec2 --> raw
+    api -- "fetch_exchange_info.sh" --> raw
+    raw --> jsilver --> silver
+    silver --> jgold --> gold
+    raw --> jref --> ref
+    silver -.-> athena
+    gold -.-> athena
+    ref -.-> athena
+
+    classDef source fill:#f2f3f3,stroke:#545b64,color:#16191f
+    classDef compute fill:#ed7100,stroke:#b35400,color:#ffffff
+    classDef storage fill:#7aa116,stroke:#4d6b09,color:#ffffff
+    classDef table fill:#ffffff,stroke:#7aa116,stroke-width:2px,color:#16191f
+    classDef analytics fill:#8c4fff,stroke:#5a2fb3,color:#ffffff
+    class archives,api source
+    class ec2,jsilver,jgold,jref compute
+    class raw storage
+    class silver,gold,ref table
+    class athena analytics
+    style SRC fill:#fafafa,stroke:#aab7b8
+    style LAKE fill:#f4f9ec,stroke:#7aa116
+    style ICE fill:#ffffff,stroke:#7aa116,stroke-dasharray:4 3
+    style EMR fill:#fff4eb,stroke:#ed7100
 ```
 
-## What the job produces
+Solid arrows are Spark or ingestion writes; dotted arrows are Athena reads. Terraform in
+`infra/` creates every AWS resource shown, plus IAM roles, KMS keys and budgets;
+`scripts/bootstrap_state.sh` creates the Terraform state bucket.
 
-The `trades` dataset contains:
+Stack: EMR Serverless `emr-spark-8.0.0` (Spark 4.0.2, Iceberg 1.10.1, Python 3.13), Glue
+Data Catalog, S3 with KMS encryption, Athena, Terraform. Region `eu-central-1`.
 
-- `symbol`
-- `trade_id`
-- `event_time_us`
-- `price`
-- `quantity`
-- `trade_date`
+## Tables
 
-The `bars_1m` dataset contains:
+`lab.silver.trades`: one row per trade.
 
-- `symbol`
-- `minute`
-- `trade_date`
-- `open`
-- `high`
-- `low`
-- `close`
-- `volume`
-- `trade_count`
-- `vwap`
+| Column | Type | Note |
+|---|---|---|
+| `symbol` | string | |
+| `trade_id` | bigint | unique per symbol |
+| `event_ts` | timestamp | UTC, microseconds |
+| `price`, `quantity` | decimal(20, 8) | no floating point |
+| `is_buyer_maker` | boolean | |
+| `is_best_match` | boolean | added by a schema migration, NULL before March 2025 |
 
-The job also performs a small set of data-quality checks before writing:
+- Written with an insert-only `MERGE INTO` on `(symbol, trade_id, event_ts)`: rerunning a
+  month adds nothing.
+- Partitioned by `days(event_ts)`, write distribution hash by partition, files sorted by
+  `(symbol, event_ts)`.
 
-- the input is not empty
-- prices and quantities are positive
-- `event_time_us` is present
-- `(symbol, trade_id)` pairs are not duplicated
+`lab.gold.bars_1m`: one row per symbol and minute (open, high, low, close, volume,
+trade_count, notional, vwap, buy_volume, sell_volume). A run recomputes whole days from
+silver and replaces only those partitions (`overwritePartitions`), so it is idempotent.
 
-## Requirements
+`lab.ref.symbols`: one row per symbol, replaced as a whole from a raw `exchangeInfo`
+snapshot kept under `raw/ref/`. Previous versions stay reachable as Iceberg snapshots.
 
-The local setup assumes Linux or WSL with:
+## Measured results
 
-- Python 3.14
-- [uv](https://docs.astral.sh/uv/)
-- Java 17
-- `curl`
-- `unzip`
-- `sha256sum`
+Loaded so far: January to March 2025 in silver, January in gold.
 
-Install the project dependencies:
+| Run | Rows | Files | Duration | Cost |
+|---|---|---|---|---|
+| silver, January | 812,782,836 | 37 (3.14 GB) | 229 s | ≈ 0.30 $ |
+| silver, February | +747,317,096 | 64 | 238 s | ≈ 0.30 $ |
+| silver, March | +605,248,166 | 58 | 213 s | ≈ 0.27 $ |
+| gold, January | 892,717 bars | 31 (41.9 MB) | 138 s | ≈ 0.10 $ |
+
+Cross-check: BTCUSDT on 2025-01-08 has 5,171,208 trades in the raw CSV, in silver and in
+gold.
+
+### Sort order at write time
+
+The same week (2025-01-06 to 2025-01-12, 145,082,574 rows) written twice, sorted by
+`(symbol, event_ts)` and in arrival order. Bytes scanned by Athena:
+
+| Query | Sorted by symbol | Arrival order |
+|---|---|---|
+| BTCUSDT, one day | 16.8 MB | 57.0 MB |
+| BCHUSDT, one week | 59.1 MB | 295.4 MB |
+| BTCUSDT, one week | 92.6 MB | 295.4 MB |
+| all symbols, one hour | 76.5 MB | 68.6 MB |
+| table size | 558.2 MB | 752.0 MB |
+
+Sorting by symbol cuts single-symbol scans by 3 to 5 times and the table by 26 %; it costs
+11 % on a time-range query. The silver table keeps the symbol sort.
+
+### Partition evolution, days to hours
+
+`REPLACE PARTITION FIELD` switched a copy of silver to `hours(event_ts)` from 2025-01-13 on,
+without rewriting the earlier files. The same hour (2025-01-13, 14:00 to 15:00 UTC) scans
+90.1 MB under the day spec and 11.5 MB under the hour spec (7.8 times less, the hour's share
+of the day's trades). The price is 48 files of 5 MB on average for two days, against about
+80 MB per daily file. A day of trades is smaller than one target file, so the day stays the
+right partition grain for this volume.
+
+### Small files and maintenance
+
+One day landed as 24 hourly appends, then `rewrite_data_files` (sort strategy) and
+`expire_snapshots`:
+
+| | Before | After |
+|---|---|---|
+| files | 24 (6.1 MB average) | 1 |
+| snapshots | 26 | 1 |
+| BTCUSDT day, bytes scanned | 46.8 MB | 16.9 MB |
+| BTCUSDT day, Athena engine time (median of 3) | 981 ms | 1,573 ms |
+
+A second maintenance run rewrites and deletes nothing. The single file scans less but runs
+slower: one 125 MB file gives Athena less parallelism than 24 small ones.
+
+### Broadcast versus sort-merge join
+
+Silver week joined with `ref.symbols` (20 rows), aggregated per asset, 4 fixed executors of
+4 cores:
+
+| Round | Sort-merge join | Broadcast hash join |
+|---|---|---|
+| 1 | 81.6 s | 99.0 s |
+| 2 | 72.5 s | 106.3 s |
+
+The broadcast join loses. The Spark event log shows why: each daily file holds one Parquet
+row group, so the scan has 7 tasks for 16 cores, and with a broadcast the whole computation
+runs in those 7 tasks. The sort-merge join shuffles 993.5 MB and uses more CPU in total, but
+spreads the work over 29 tasks. Next experiment: more row groups per file.
+
+The same join found that 84 % of BNBUSDT trades in January 2025 are off today's 0.1 tick
+grid, and none are off the 0.01 grid: the tick size changed since. Joining history to
+current reference data needs reference rows dated by validity (SCD type 2).
+
+### Still open
+
+BCHUSDT is 0.3 % of the week's rows but its one-week scan reads 59 MB. Page-level skipping
+is confirmed (one row group per file, yet a BTCUSDT day reads a third of the column), so
+this gap is not explained yet.
+
+## Running it
+
+Requirements: Linux or WSL, Python 3.13, [uv](https://docs.astral.sh/uv/), Java 17,
+AWS CLI v2, Terraform 1.5 or newer.
 
 ```bash
 uv sync
+uv run pytest                                   # local Spark, Hadoop catalog, no AWS needed
+
+terraform -chdir=infra init -backend-config=backend.hcl
+terraform -chdir=infra apply
+
+B=$(terraform -chdir=infra output -raw bucket_name)
+scripts/submit_emr.sh silver --input "s3://$B/raw/monthly/*/*-2025-01.csv"
+scripts/submit_emr.sh gold --start 2025-01-01 --end 2025-01-31
+scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
+scripts/athena.sh "SELECT count(*) FROM silver.trades"
 ```
 
-AWS workflows additionally require:
-
-- AWS CLI v2
-- Terraform 1.5 or newer
-- credentials with permission to create and use the resources in `infra/`
-
-## Quick start
-
-From the project root, download the example daily data:
-
-```bash
-bash scripts/download_data.sh
-```
-
-The script verifies each downloaded archive against Binance's checksum before
-extracting it. Extracted files are placed under:
-
-```text
-data/daily/2025-01-02/<SYMBOL>/
-```
-
-Run the Spark job locally:
-
-```bash
-uv run spark-submit \
-  src/pyspark_scale_lab/job.py \
-  --input data/daily/2025-01-02/ \
-  --output runs/test \
-  --layout date
-```
-
-Two datasets are written:
-
-```text
-runs/test/trades/
-runs/test/bars_1m/
-```
-
-With `--layout date`, output is partitioned by trade date:
-
-```text
-trade_date=2025-01-02/
-```
-
-With `--layout date_symbol`, it is partitioned by trade date and symbol:
-
-```text
-trade_date=2025-01-02/symbol=BTCUSDT/
-```
+- `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
+  (`-dirty` if `src/` has uncommitted changes).
+- It runs the module with `--catalog glue`, waits for the end, and prints the duration and
+  the billed vCPU-hours and GB-hours.
+- `SPARK_CONF` sizes the job, `NAME` labels the run.
 
 ## Repository layout
 
 ```text
-src/pyspark_scale_lab/job.py  Spark transformation and data-quality checks
-scripts/download_data.sh       Download and verify one UTC day
-scripts/download_monthly_data.sh
-                               Download and verify the January 2025 month
-scripts/publish_to_s3.sh       Copy a local run to S3
-scripts/launch_job.sh          Start the configured EMR Serverless job
-airflow/dags/                  Airflow DAG that submits the job to EMR Serverless
-tests/                         pytest unit tests for the transformations
-infra/                         Terraform resources and AWS outputs
-sql/                           Athena table definitions and benchmark queries
-data/                          Downloaded archives and extracted CSV files
-runs/                          Local Parquet output
+src/pyspark_scale_lab/
+  session.py               Spark session, Iceberg catalog (Glue on EMR, Hadoop locally)
+  silver.py                raw CSV to lab.silver.trades, schema migration, MERGE
+  gold.py                  silver to lab.gold.bars_1m
+  ref.py                   exchangeInfo snapshot to lab.ref.symbols
+  maintenance.py           compaction and snapshot expiry
+  bench_sort.py, bench_join.py, partition_evolution.py, small_files.py
+                           the experiments above
+  job.py, features.py      shared transformations (bars, time columns)
+scripts/                   EMR submit, Athena helper, ingestion and snapshot scripts
+infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, IAM, budgets
+tests/                     pytest on local Spark and a temporary Iceberg warehouse
+config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
 
-`data/` and `runs/` are generated directories and are ignored by Git.
+## Quality checks
 
-## Tests and CI
+CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (strict),
+`pytest`, `terraform fmt`, `terraform validate` and Checkov. Pre-commit hooks add Bandit,
+gitleaks and private-key detection. IAM policies grant the
+EMR role access to its own prefixes and Glue databases only.
 
-The transformations are covered by pytest unit tests that build small DataFrames
-in memory, so no data download is needed:
+## Cost
 
-```bash
-uv run pytest -v
-```
-
-They check that tied timestamps produce deterministic open and close prices,
-that VWAP is exact, that trades are bucketed by UTC minute and date, and that
-each data-quality rule rejects bad input.
-
-GitHub Actions runs the same checks on every pull request: `ruff check`,
-`ruff format --check`, `mypy` in strict mode, `pytest`, and
-`terraform fmt -check` plus `terraform validate`. The Terraform job uses
-`init -backend=false` and needs no AWS credentials.
-
-## AWS setup
-
-Initialize and create the infrastructure:
-
-```bash
-terraform -chdir=infra init
-terraform -chdir=infra apply
-```
-
-The Terraform configuration creates:
-
-- a private S3 bucket with server-side encryption
-- a Glue database named `market_lab`
-- an Athena workgroup named `market-lab-wg`
-- an EMR Serverless Spark application
-- an execution role for EMR jobs
-- an Athena query-result location and a one-gigabyte per-query scan cutoff
-
-The EMR application stops after 15 minutes of inactivity.
-
-## Run on EMR Serverless
-
-Copy `src/pyspark_scale_lab/job.py` to `s3://<bucket>/code/job.py` and upload
-the raw CSV data, then submit the job:
-
-```bash
-bash scripts/launch_job.sh
-```
-
-By default the script reads the application ID, execution role and bucket from
-Terraform outputs and processes the 2025-01-02 daily sample. Override `INPUT`,
-`OUTPUT` and `NAME` to run another dataset. The script prints the job run ID and
-its initial state; it does not wait for completion.
-
-## Scaling to a full month
-
-The same `job.py` runs unchanged on the January 2025 month. Download and verify
-the archives, then upload only the extracted CSV files:
-
-```bash
-bash scripts/download_monthly_data.sh
-aws s3 sync data/monthly/ s3://<bucket>/raw/monthly/ --exclude '*' --include '*.csv'
-```
-
-| Symbol | CSV size |
-|---|---|
-| BTCUSDT | 10.4 GB |
-| SOLUSDT | 8.1 GB |
-| ETHUSDT | 7.1 GB |
-| **Total** | **25.6 GB** |
-
-Submit it with:
-
-```bash
-INPUT=s3://<bucket>/raw/monthly/ OUTPUT=s3://<bucket>/runs/emr-monthly/ NAME=monthly \
-  bash scripts/launch_job.sh
-```
-
-Baseline run on EMR Serverless with the default application settings:
-
-| Metric | Value |
-|---|---|
-| Wall-clock duration | 553 s |
-| vCPU-hours | 2.44 |
-| Memory GB-hours | 9.74 |
-
-The job reads the input through four separate actions (two data-quality checks
-and two writes) without caching, so the CSV is likely parsed four times. That is
-the first optimization to measure.
-
-## Orchestrate with Airflow
-
-`airflow/dags/market_trades_emr.py` submits the same job with
-`EmrServerlessStartJobOperator` and waits for it to finish. Account-specific
-values are not hardcoded: they are Jinja templates resolved from Airflow
-Variables when the task runs. Provide them from Terraform outputs, for example
-as environment variables:
-
-```bash
-export AIRFLOW_VAR_MARKET_LAB_BUCKET=$(terraform -chdir=infra output -raw bucket_name)
-export AIRFLOW_VAR_EMR_APPLICATION_ID=$(terraform -chdir=infra output -raw emr_application_id)
-export AIRFLOW_VAR_EMR_EXECUTION_ROLE_ARN=$(terraform -chdir=infra output -raw emr_execution_role_arn)
-```
-
-To publish a local run:
-
-```bash
-bash scripts/publish_to_s3.sh test
-```
-
-The argument is the run directory under `runs/` (default: `test`).
-
-## Query with Athena
-
-Replace `BUCKET` in `sql/athena_tables.sql` with the name returned by:
-
-```bash
-terraform -chdir=infra output -raw bucket_name
-```
-
-The SQL file creates `trades` and `bars_1m` external tables and registers
-partition locations for `runs/test`. Run it in the `market-lab-wg` workgroup,
-after the matching Parquet files have been uploaded to S3.
-
-The trade and bar partitions are written under `runs/`, outside the tables'
-`LOCATION`, so they are registered with `ALTER TABLE ... ADD PARTITION` rather
-than `MSCK REPAIR TABLE`.
-
-## Partitioning benchmark
-
-`sql/athena_benchmark.sql` writes the same trades with two layouts and runs the
-same single-symbol query on both (replace `BUCKET` there as well):
-
-| Layout | Partitions | Data scanned for one symbol and one day |
-|---|---|---|
-| A | `trade_date` | 4.12 MB |
-| B | `trade_date`, `symbol` | 4.15 MB |
-
-Partitioning by symbol brought no gain. Partition pruning already skips the
-other dates, and Athena uses the min/max statistics of each Parquet row group to
-skip the row groups of other symbols. Layout A is kept: it is simpler and
-produces fewer small files.
-
-## Implementation notes
-
-- The raw CSV schema is explicit rather than inferred.
-- Prices and quantities use Spark decimal types to avoid floating-point rounding
-  drift.
-- OHLCV open and close values use `event_time_us` and `trade_id` as an ordering
-  key, making tied trades deterministic.
-- The job derives UTC trade dates and minute buckets from Binance microsecond
-  timestamps, and pins `spark.sql.session.timeZone` to UTC: `to_date` and
-  `date_trunc` follow the session time zone, so a 23:30 UTC trade would
-  otherwise land in the next day's partition on a machine set to Europe/Paris.
-- S3 paths are passed through the same CLI flags as local paths.
-- Athena table paths and bucket-specific values must be kept in sync with the
-  Terraform and run outputs.
+AWS usage from November to December 2026, all of it covered by credits, was about 8.20 $.
+S3 storage of the raw CSV accounts for 91 % of it; an EMR job on one month of silver costs
+about 0.30 $.
