@@ -62,7 +62,7 @@ def main() -> None:
     parser.add_argument("--catalog", choices=["hadoop", "glue"], default="hadoop")
     args = parser.parse_args()
 
-    local = args.catalog == "haddop"
+    local = args.catalog == "hadoop"
     spark = build_spark(
         "gold-bars",
         args.warehouse,

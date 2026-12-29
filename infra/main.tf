@@ -89,6 +89,12 @@ resource "aws_glue_catalog_database" "gold" {
   location_uri = "s3://${aws_s3_bucket.lab.id}/curated/warehouse/gold"
 }
 
+# Reference data (lab.ref.*): small dimensions such as symbols, replaced as whole snapshots.
+resource "aws_glue_catalog_database" "ref" {
+  name         = "ref"
+  location_uri = "s3://${aws_s3_bucket.lab.id}/curated/warehouse/ref"
+}
+
 
 # Athena workgroup SQL configuration
 resource "aws_athena_workgroup" "lab" {
