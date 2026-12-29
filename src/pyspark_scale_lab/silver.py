@@ -44,6 +44,20 @@ def to_silver(trades: DataFrame) -> DataFrame:
     )
 
 
+def merge_trades(spark: SparkSession, trades: DataFrame, table: str) -> None:
+    """Insert only trades not already in the table, so a rerun adds nothing."""
+    trades.createOrReplaceTempView("incoming_trades")
+    # event_ts is the partition source: it lets Spark prune target days, the key alone would not.
+    spark.sql(f"""
+        MERGE INTO {table} AS target
+        USING incoming_trades AS source
+        ON target.symbol = source.symbol
+           AND target.trade_id = source.trade_id
+           AND target.event_ts = source.event_ts
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Load raw trade CSVs into lab.silver.trades.")
     parser.add_argument("--input", required=True, help="Folder with one subfolder per symbol")
@@ -55,7 +69,7 @@ def main() -> None:
     validate_trades(trades)  # fail fast before writing anything
 
     create_trades_table(spark, SILVER_TRADES)
-    to_silver(trades).writeTo(SILVER_TRADES).append()
+    merge_trades(spark, to_silver(trades), SILVER_TRADES)
     spark.stop()
 
 
