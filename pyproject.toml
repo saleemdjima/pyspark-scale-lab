@@ -92,6 +92,7 @@ python_functions = ["test_*"]
 files = ["src"]
 python_version = "3.14"
 strict = true
+mypy_path = "src"
 
 # Disallow common foot-guns
 disallow_any_generics = true
