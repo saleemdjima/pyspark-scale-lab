@@ -22,14 +22,21 @@ def create_trades_table(spark: SparkSession, table: str) -> None:
             event_ts TIMESTAMP,
             price DECIMAL(20, 8),
             quantity DECIMAL(20, 8),
-            is_buyer_maker BOOLEAN
+            is_buyer_maker BOOLEAN,
+            is_best_match BOOLEAN
         )
         USING iceberg
         PARTITIONED BY (days(event_ts))
         TBLPROPERTIES ('format-version' = '2')
     """)
-    # Hash on the day, local sort: one sorted file per day per write, no global range sort.
+    # Hash on the day, local sort: one task per day (AQE splits large days), no global range sort.
     spark.sql(f"ALTER TABLE {table} WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY symbol, event_ts")
+
+
+def evolve_trades_table(spark: SparkSession, table: str) -> None:
+    """Add columns introduced after the table was created: metadata only, no data file rewritten."""
+    if "is_best_match" not in spark.table(table).columns:
+        spark.sql(f"ALTER TABLE {table} ADD COLUMN is_best_match BOOLEAN AFTER is_buyer_maker")
 
 
 def to_silver(trades: DataFrame) -> DataFrame:
@@ -41,6 +48,7 @@ def to_silver(trades: DataFrame) -> DataFrame:
         "price",
         "quantity",
         "is_buyer_maker",
+        "is_best_match",
     )
 
 
@@ -77,6 +85,7 @@ def main() -> None:
     validate_trades(trades)  # fail fast before writing anything
 
     create_trades_table(spark, SILVER_TRADES)
+    evolve_trades_table(spark, SILVER_TRADES)  # before MERGE: INSERT * needs matching columns
     merge_trades(spark, to_silver(trades), SILVER_TRADES)
     spark.stop()
 
