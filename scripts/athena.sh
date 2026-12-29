@@ -23,8 +23,11 @@ aws athena get-query-execution --query-execution-id "$QID" --query 'QueryExecuti
   state: Status.State, reason: Status.StateChangeReason,
   scannedBytes: Statistics.DataScannedInBytes, engineMs: Statistics.EngineExecutionTimeInMillis}'
 
-# One line per row, tab-separated; the first line is the header.
+# One line per row, tab-separated, header first; Athena sends NULL as an empty cell {}.
 if [[ $STATE == SUCCEEDED ]]; then
   aws athena get-query-results --query-execution-id "$QID" --max-items 50 \
-    --output text --query 'ResultSet.Rows[].[Data[].VarCharValue]'
+    --query 'ResultSet.Rows' --output json \
+    | python3 -I -c 'import json, sys
+for row in json.load(sys.stdin):
+    print("\t".join(cell.get("VarCharValue", "NULL") for cell in row["Data"]))'
 fi
