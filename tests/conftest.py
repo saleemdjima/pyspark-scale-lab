@@ -3,16 +3,13 @@ from collections.abc import Iterator
 import pytest
 from pyspark.sql import SparkSession
 
+from pyspark_scale_lab.session import build_spark
+
 
 @pytest.fixture(scope="session")
-def spark() -> Iterator[SparkSession]:
-    session = (
-        SparkSession.builder.master("local[1]")
-        .appName("tests")
-        .config("spark.sql.shuffle.partitions", "1")
-        .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
+def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
+    warehouse = tmp_path_factory.mktemp("warehouse")
+    session = build_spark("tests", f"file://{warehouse}", master="local[1]")
+    session.conf.set("spark.sql.shuffle.partitions", "1")
     yield session
     session.stop()
