@@ -1,7 +1,7 @@
 from pyspark.sql import SparkSession
 
-# Spark 4.0, Scala 2.13, Iceberg 1.12.0
-ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.12.0"
+# Spark 4.0, Scala 2.13, Iceberg 1.10.1
+ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.1"
 
 
 def build_spark(
