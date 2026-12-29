@@ -4,7 +4,7 @@ import pytest
 from pyspark.errors import IllegalArgumentException
 from pyspark.sql import SparkSession
 
-from pyspark_scale_lab.maintenance import expire_snapshots
+from pyspark_scale_lab.maintenance import compact, expire_snapshots
 from pyspark_scale_lab.silver import create_trades_table, merge_trades, to_silver
 from tests.factories import DAY_START_US, SECOND_US, make_trades
 
@@ -37,3 +37,18 @@ def test_expire_keeps_last_snapshot_and_drops_old_versions(spark: SparkSession) 
     assert deleted["deleted_data_files_count"] == 0  # insert-only: old files are still in the current snapshot
     with pytest.raises(IllegalArgumentException):
         spark.sql(f"SELECT * FROM {table} VERSION AS OF {first}").collect()
+
+
+def test_compact_merges_small_files_and_keeps_rows(spark: SparkSession) -> None:
+    table = "lab.test.compact"
+    create_trades_table(spark, table)
+    for trade_id in (1, 2, 3):  # three appends in the same day: three small files
+        rows = [("BTCUSDT", trade_id, DAY_START_US + trade_id * SECOND_US, "100", "1")]
+        to_silver(make_trades(spark, rows)).writeTo(table).append()
+    assert spark.sql(f"SELECT count(*) AS n FROM {table}.files").first()["n"] == 3
+
+    result = compact(spark, table)
+
+    assert result["rewritten_data_files_count"] == 3
+    assert spark.sql(f"SELECT count(*) AS n FROM {table}.files").first()["n"] == 1
+    assert sorted(r.trade_id for r in spark.table(table).collect()) == [1, 2, 3]
