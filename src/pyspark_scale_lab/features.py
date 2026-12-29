@@ -1,6 +1,8 @@
 from pyspark.sql import DataFrame, Window, WindowSpec
 from pyspark.sql import functions as F
 
+from pyspark_scale_lab.job import vwap
+
 
 def by_symbol() -> WindowSpec:
     """One symbol at a time, in time order (epoch seconds, so range frames can reuse it)."""
@@ -21,7 +23,7 @@ def trailing_minutes(n: int) -> WindowSpec:
 def add_rolling_vwap(bars: DataFrame, minutes: int = 5) -> DataFrame:
     """Volume-weigted average price over a time range, robust to minutes without trades."""
     w = trailing_minutes(minutes)
-    return bars.withColumn(f"vwap_{minutes}m", F.sum("notional").over(w) / F.sum("volume").over(w))
+    return bars.withColumn(f"vwap_{minutes}m", vwap(F.sum("notional").over(w), F.sum("volume").over(w)))
 
 
 def add_realized_vol(bars: DataFrame, minutes: int = 15) -> DataFrame:
@@ -69,7 +71,7 @@ def resample_bars(bars: DataFrame, unit: str = "hour") -> DataFrame:
             F.sum("buy_volume").alias("buy_volume"),
             F.sum("sell_volume").alias("sell_volume"),
         )
-        .withColumn("vwap", F.col("notional") / F.col("volume"))
+        .withColumn("vwap", vwap(F.col("notional"), F.col("volume")))
     )
 
 

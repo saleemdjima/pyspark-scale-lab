@@ -10,14 +10,20 @@ from pyspark_scale_lab.gold import GOLD_BARS
 from pyspark_scale_lab.session import build_spark
 from pyspark_scale_lab.silver import SILVER_TRADES
 
+PRICE_TYPE = "decimal(38, 12)"
 
-# Each rule is true for a bad bar.
+
+def price(name: str) -> Column:
+    """Prices compared in one explicit type: implicit coercion can drop decimals without a warning."""
+    return F.col(name).cast(PRICE_TYPE)
+
+
 def bar_rules() -> dict[str, Column]:
     """Each rule is true for a bad bar; built on call, since a Column needs an active Spark session."""
     return {
-        "open_out_of_range": ~F.col("open").between(F.col("low"), F.col("high")),
-        "close_out_of_range": ~F.col("close").between(F.col("low"), F.col("high")),
-        "vwap_out_of_range": ~F.col("vwap").between(F.col("low"), F.col("high")),
+        "open_out_of_range": ~price("open").between(price("low"), price("high")),
+        "close_out_of_range": ~price("close").between(price("low"), price("high")),
+        "vwap_out_of_range": ~price("vwap").between(price("low"), price("high")),
         "volume_not_positive": F.col("volume") <= 0,
         "buy_sell_mismatch": F.col("buy_volume") + F.col("sell_volume") != F.col("volume"),
     }

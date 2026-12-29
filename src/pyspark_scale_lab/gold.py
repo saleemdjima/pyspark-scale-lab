@@ -28,7 +28,7 @@ def create_bars_table(spark: SparkSession, table: str) -> None:
             volume DECIMAL(30, 8),
             trade_count BIGINT,
             notional DECIMAL(38, 13),
-            vwap DECIMAL(38, 6),
+            vwap DECIMAL(38, 12),
             buy_volume DECIMAL(30, 8),
             sell_volume DECIMAL(30, 8)
         )
