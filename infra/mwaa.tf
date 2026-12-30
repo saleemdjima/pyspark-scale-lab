@@ -156,6 +156,7 @@ resource "aws_vpc_security_group_egress_rule" "mwaa_https" {
 #
 resource "aws_s3_bucket" "mwaa" {
   # checkov:skip=CKV_AWS_144: DAGs and requirements are rebuilt from git; a cross-region copy adds nothing.
+  # checkov:skip=CKV_AWS_145: SSE-S3 on purpose: the content is public code, and a customer key here must also encrypt the whole environment.
   count         = local.mwaa
   bucket        = "${local.mwaa_name}-${random_id.suffix.hex}"
   force_destroy = true
@@ -179,15 +180,15 @@ resource "aws_s3_bucket_versioning" "mwaa" {
   }
 }
 
+# SSE-S3: a customer key on this bucket would force MWAA to use it for its database, queue and logs too.
+# The bucket only holds the DAG, symbols.txt and requirements.txt, all public on GitHub.
 resource "aws_s3_bucket_server_side_encryption_configuration" "mwaa" {
   count  = local.mwaa
   bucket = aws_s3_bucket.mwaa[0].id
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm     = "aws:kms"
-      kms_master_key_id = aws_kms_key.lab.arn
+      sse_algorithm = "AES256"
     }
-    bucket_key_enabled = true
   }
 }
 

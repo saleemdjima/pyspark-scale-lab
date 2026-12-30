@@ -246,3 +246,6 @@ infra/backend.hcl
 
 # Local Airflow home: SQLite DB, logs, generated secrets
 airflow/.home/
+
+# Terraform plan files hold resolved values, sensitive ones included
+*.tfplan
