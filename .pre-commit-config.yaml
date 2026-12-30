@@ -42,7 +42,8 @@ repos:
         pass_filenames: false
       - id: bandit
         name: bandit
-        entry: uv run bandit -r src airflow -q
+        # DAG tests use pytest's assert; the DAG itself is still scanned.
+        entry: uv run bandit -r src airflow -x airflow/tests -q
         language: system
         types: [python]
         pass_filenames: false
