@@ -50,7 +50,7 @@ def main() -> None:
     results: dict[str, list[tuple[object, ...]]] = {}
     # Alternate the settings so warm-up and cluster drift hit all of them equally.
     for round_no in range(args.rounds):
-        for name, confs in args.settings:
+        for name in args.settings:
             confs = SETTINGS[name]
             apply_settings(spark, confs)
             # Label the Spark jobs so the event log maps each stage to its setting.
