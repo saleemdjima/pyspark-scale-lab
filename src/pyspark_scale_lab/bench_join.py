@@ -16,17 +16,18 @@ JOIN_HINTS = ("merge", "broadcast")
 JOIN_OPERATORS = ("BroadcastHashJoin", "SortMergeJoin", "ShuffledHashJoin")
 
 
-def enrich(trades: DataFrame, symbols: DataFrame, hint: str) -> DataFrame:
-    """Per base asset: trades, notional and prices off the tick grid; `hint` picks the join strategy."""
-    return (
-        trades.join(symbols.select("symbol", "base_asset", "tick_size").hint(hint), "symbol")
-        .groupBy("base_asset")
-        .agg(
-            F.count("*").alias("trades"),
-            F.sum(F.col("price") * F.col("quantity")).alias("notional"),
-            F.sum((F.col("price") % F.col("tick_size") != 0).cast("long")).alias("off_tick"),
-        )
+def summarize(joined: DataFrame) -> DataFrame:
+    """Per base asset: trades, notional and prices off the tick grid."""
+    return joined.groupBy("base_asset").agg(
+        F.count("*").alias("trades"),
+        F.sum(F.col("price") * F.col("quantity")).alias("notional"),
+        F.sum((F.col("price") % F.col("tick_size") != 0).cast("long")).alias("off_tick"),
     )
+
+
+def enrich(trades: DataFrame, symbols: DataFrame, hint: str) -> DataFrame:
+    """summarize() over trades joined to ref.symbols; `hint` picks the join strategy."""
+    return summarize(trades.join(symbols.select("symbol", "base_asset", "tick_size").hint(hint), "symbol"))
 
 
 def join_operator(df: DataFrame) -> str:
