@@ -1,0 +1,4 @@
+# Installed by MWAA on top of its Airflow 3.3.1 image, pinned by Airflow's constraints for that version.
+# The deferrable EMR operator waits in the triggerer, which needs the async AWS client (aiobotocore).
+--constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt"
+apache-airflow-providers-amazon[aiobotocore]

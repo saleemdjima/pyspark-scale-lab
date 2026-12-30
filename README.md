@@ -37,6 +37,7 @@ flowchart LR
     end
 
     ec2["Amazon EC2<br/>download, checksum, unzip"]
+    mwaa["Amazon MWAA · Airflow 3.3.1<br/>market_trades_monthly"]
     athena["Amazon Athena<br/>1 GiB scan cutoff per query"]
 
     archives --> ec2 --> raw
@@ -49,6 +50,7 @@ flowchart LR
     silver -.-> athena
     gold -.-> athena
     ref -.-> athena
+    mwaa == "waits for raw/, starts each job" ==> EMR
 
     classDef source fill:#f2f3f3,stroke:#545b64,color:#16191f
     classDef compute fill:#ed7100,stroke:#b35400,color:#ffffff
@@ -57,6 +59,8 @@ flowchart LR
     classDef analytics fill:#8c4fff,stroke:#5a2fb3,color:#ffffff
     class archives,api source
     class ec2,jsilver,jgold,jref,jchecks compute
+    classDef orchestrator fill:#e7157b,stroke:#a10f56,color:#ffffff
+    class mwaa orchestrator
     class raw storage
     class silver,gold,ref table
     class athena analytics
@@ -67,11 +71,12 @@ flowchart LR
 ```
 
 Solid arrows are Spark or ingestion writes and the reads of the checks; dotted arrows are
-Athena reads. Terraform in `infra/` creates every AWS resource shown, plus IAM roles, KMS
+Athena reads; the thick arrow is orchestration. Terraform in `infra/` creates every AWS resource shown, plus IAM roles, KMS
 keys and budgets; `scripts/bootstrap_state.sh` creates the Terraform state bucket.
 
 Stack: EMR Serverless `emr-spark-8.0.0` (Spark 4.0.2, Iceberg 1.10.1, Python 3.13), Glue
-Data Catalog, S3 with KMS encryption, Athena, Terraform. Region `eu-central-1`.
+Data Catalog, S3 with KMS encryption, Athena, Amazon MWAA (Airflow 3.3.1, Python 3.12),
+Terraform. Region `eu-central-1`.
 
 ## Tables
 
@@ -147,6 +152,76 @@ low of 0.00001807. The check compared `decimal(38, 6)` with `decimal(20, 8)`, Sp
 rounded both to 6 digits, and the comparison turned into an equality. Both sides now cast
 to `decimal(38, 12)` before comparing, the division bounds its input types, and the fixed
 check failed on the old table (84,959 bars) before passing on the rebuilt one.
+
+## Orchestration: Airflow on Amazon MWAA
+
+`airflow/dags/market_trades_monthly.py` runs the pipeline once a month on Airflow 3.3.1
+(Amazon MWAA, `mw1.micro`). Airflow only orchestrates: each task is an API call to EMR
+Serverless, and Spark does all the work.
+
+```text
+raw_month_ready  >>  silver  >>  completeness  >>  gold  >>  gold_checks
+  S3KeySensor          EmrServerlessStartJobOperator (deferrable), pool "emr"
+```
+
+| Choice | Why |
+|---|---|
+| `CronDataIntervalTimetable("0 0 1 * *")` | each run processes the month that just ended, read from `data_interval_start` and `data_interval_end`, never from the clock |
+| `catchup=False` | enabling the DAG creates one run for the last complete month; past months are replayed on purpose with a backfill |
+| sensor in `reschedule` mode, 1-hour poke, 3-day timeout | waits for the 20 monthly archives without holding a worker slot between checks |
+| deferrable EMR tasks | the worker submits the job and frees its slot; the triggerer polls EMR asynchronously |
+| pool `emr`, 1 slot, `include_deferred` | one Spark job at a time: one job already uses the 64-vCPU quota, and two `MERGE` commits on the same table conflict. Without `include_deferred`, a deferred task would free its slot and a second job could start |
+| `max_active_runs=1`, 2 retries with backoff on loads, 0 on checks | a failed check is a data problem, retrying it hides nothing |
+| code pinned per commit | `scripts/deploy_dags.sh` publishes `src/` under `code/<sha>/` and writes the sha to the `code_rev` Airflow Variable |
+
+Infrastructure is in `infra/mwaa.tf`, behind `enable_mwaa` (off by default):
+- a dedicated VPC with two private subnets in two zones, a NAT gateway and a free S3
+  gateway endpoint;
+- a versioned DAG bucket;
+- Airflow Variables in SSM Parameter Store, so nothing is configured by hand in the UI;
+- log groups with a retention;
+- an execution role that may start jobs on this EMR application only, and pass only the
+  Spark role, only to EMR Serverless.
+
+The environment took 35 minutes to create. It was destroyed the same day.
+
+### Backfill on MWAA
+
+Backfill of October to December 2025, with all runs reprocessed even though the months
+were already loaded, to test idempotence:
+
+| Month | Run | Gold bars replaced |
+|---|---|---|
+| October | 13 min 53 s | 892,379 |
+| November | 12 min 40 s | 863,676 |
+| December | 12 min 44 s | 890,704 |
+
+- **3 runs in 39 minutes, 12 EMR jobs.** No row was duplicated, and both totals are
+  unchanged: 7,104,411,364 trades in silver, 10,506,426 bars in gold.
+- **Silver** got one `append` snapshot per month, each adding zero rows.
+- **Gold** got one `overwrite` per month, with deleted rows equal to added rows.
+- **Every replay still adds a snapshot**, so `expire_snapshots` stays part of maintenance.
+
+![silver deferred while its EMR job runs](docs/img/airflow/silver-deferred.png)
+
+`silver` of October is deferred (purple) while its EMR job runs. The scheduled run on the
+right waits for November 2026 files that do not exist yet: its sensor is up for
+reschedule, and the downstream tasks were skipped.
+
+![graph view during the backfill](docs/img/airflow/graph-backfill.png)
+
+The same task in the graph view: five tasks, no transformation code.
+
+![emr pool](docs/img/airflow/pool-emr.png)
+
+The `emr` pool's only slot is held by a deferred task. The default pool is empty, because
+a sensor in reschedule mode holds no slot between checks.
+
+Measured during the demo:
+- The backfill range applies to `logical_date`, the start of the interval; the run id
+  carries the trigger date.
+- A backfill has its own `max_active_runs`: it ran while a scheduled run was still active.
+- The DAG appeared about 5 minutes after its upload to S3, once the DAG bundle refreshed.
 
 ## Measured results
 
@@ -318,6 +393,21 @@ scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
   the billed vCPU-hours and GB-hours.
 - `SPARK_CONF` sizes the job, `NAME` labels the run.
 
+Airflow runs in its own virtual environment, with the same version and constraints as
+MWAA. The DAG runs on Airflow workers, while the Spark code runs on EMR with another
+Python:
+
+```bash
+uv venv .venv-airflow --python 3.12
+uv pip install --python .venv-airflow -r airflow/requirements.txt "apache-airflow==3.3.1" pytest \
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt
+(cd airflow && ../.venv-airflow/bin/pytest -q)  # DAG import, task order, rendered templates
+
+terraform -chdir=infra apply -var enable_mwaa=true   # about 35 minutes
+scripts/deploy_dags.sh                              # code/<sha>/, code_rev, DAGs, pool "emr"
+terraform -chdir=infra apply -var enable_mwaa=false  # removes everything MWAA created
+```
+
 ## Repository layout
 
 ```text
@@ -333,8 +423,11 @@ src/pyspark_scale_lab/
   partition_evolution.py, small_files.py
                            the experiments above
   job.py, features.py      shared transformations (bars, vwap, time columns)
-scripts/                   EMR submit, backfill, Athena helper, ingestion and snapshot scripts
-infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, IAM, budgets
+airflow/dags/              market_trades_monthly.py, the monthly DAG
+airflow/tests/             DAG tests, run in .venv-airflow
+airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
+scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
+infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
 tests/                     pytest on local Spark and a temporary Iceberg warehouse
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
@@ -342,6 +435,7 @@ config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ## Quality checks
 
 CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (strict),
-`pytest`, `terraform fmt`, `terraform validate` and Checkov. Pre-commit hooks add Bandit,
+`pytest`, `terraform fmt`, `terraform validate` and Checkov. The DAG tests run locally in
+`.venv-airflow`. Pre-commit hooks add Bandit,
 gitleaks and private-key detection. IAM policies grant the EMR role access to its own
 prefixes and Glue databases only.
