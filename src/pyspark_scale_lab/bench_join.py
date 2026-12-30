@@ -16,17 +16,18 @@ JOIN_HINTS = ("merge", "broadcast")
 JOIN_OPERATORS = ("BroadcastHashJoin", "SortMergeJoin", "ShuffledHashJoin")
 
 
-def enrich(trades: DataFrame, symbols: DataFrame, hint: str) -> DataFrame:
-    """Per base asset: trades, notional and prices off the tick grid; `hint` picks the join strategy."""
-    return (
-        trades.join(symbols.select("symbol", "base_asset", "tick_size").hint(hint), "symbol")
-        .groupBy("base_asset")
-        .agg(
-            F.count("*").alias("trades"),
-            F.sum(F.col("price") * F.col("quantity")).alias("notional"),
-            F.sum((F.col("price") % F.col("tick_size") != 0).cast("long")).alias("off_tick"),
-        )
+def summarize(joined: DataFrame) -> DataFrame:
+    """Per base asset: trades, notional and prices off the tick grid."""
+    return joined.groupBy("base_asset").agg(
+        F.count("*").alias("trades"),
+        F.sum(F.col("price") * F.col("quantity")).alias("notional"),
+        F.sum((F.col("price") % F.col("tick_size") != 0).cast("long")).alias("off_tick"),
     )
+
+
+def enrich(trades: DataFrame, symbols: DataFrame, hint: str) -> DataFrame:
+    """summarize() over trades joined to ref.symbols; `hint` picks the join strategy."""
+    return summarize(trades.join(symbols.select("symbol", "base_asset", "tick_size").hint(hint), "symbol"))
 
 
 def join_operator(df: DataFrame) -> str:
@@ -49,12 +50,13 @@ def main() -> None:
     parser.add_argument("--end", required=True, type=date.fromisoformat, help="Last day, inclusive")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--catalog", choices=["hadoop", "glue"], default="hadoop")
+    parser.add_argument("--table", default=SILVER_TRADES, help="Trades table to join")
     args = parser.parse_args()
 
     spark = build_spark(
         "bench-join", args.warehouse, master="local[*]" if args.catalog == "hadoop" else None, catalog=args.catalog
     )
-    trades = spark.table(SILVER_TRADES).where(in_window(args.start, args.end + timedelta(days=1)))
+    trades = spark.table(args.table).where(in_window(args.start, args.end + timedelta(days=1)))
     symbols = spark.table(REF_SYMBOLS)
 
     results: dict[str, list[tuple[object, ...]]] = {}

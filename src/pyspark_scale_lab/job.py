@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
     BooleanType,
@@ -12,6 +12,9 @@ from pyspark.sql.types import (
     StructType,
 )
 
+# Bounded before dividing: unbounded decimal division falls back to 6 decimals, which flattens PEPE and SHIB prices.
+VWAP_NOTIONAL = "decimal(28, 10)"
+VWAP_VOLUME = "decimal(24, 8)"
 RAW_SCHEMA = StructType(
     [
         StructField("trade_id", LongType(), False),
@@ -23,6 +26,11 @@ RAW_SCHEMA = StructType(
         StructField("is_best_match", BooleanType(), True),
     ]
 )
+
+
+def vwap(notional: Column, volume: Column) -> Column:
+    """Volume-weighted price with 12 decimals."""
+    return notional.cast(VWAP_NOTIONAL) / volume.cast(VWAP_VOLUME)
 
 
 def parse_args() -> argparse.Namespace:
@@ -94,7 +102,7 @@ def build_bars(trades: DataFrame) -> DataFrame:
         F.sum("quantity").alias("volume"),
         F.count("*").alias("trade_count"),
         F.sum(F.col("price") * F.col("quantity")).alias("notional"),
-        (F.sum(F.col("price") * F.col("quantity")) / F.sum("quantity")).alias("vwap"),
+        vwap(F.sum(F.col("price") * F.col("quantity")), F.sum("quantity")).alias("vwap"),
         F.sum(F.when(~F.col("is_buyer_maker"), F.col("quantity")).otherwise(0)).alias("buy_volume"),
         F.sum(F.when(F.col("is_buyer_maker"), F.col("quantity")).otherwise(0)).alias("sell_volume"),
     )

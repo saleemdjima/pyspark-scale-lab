@@ -14,21 +14,32 @@ from pyspark_scale_lab.silver import SILVER_TRADES
 LAYOUTS = {"by_symbol": "symbol, event_ts", "by_time": "event_ts"}
 
 
-def copy_window(spark: SparkSession, source: str, target: str, order: str, start: date, end: date) -> None:
+def copy_window(
+    spark: SparkSession,
+    source: str,
+    target: str,
+    order: str,
+    start: date,
+    end: date,
+    properties: dict[str, str] | None = None,
+) -> None:
     """Rewrite [start, end) of source into a fresh day-partitioned table with the given write order."""
     # Strings cast in the session time zone (UTC); a naive Python datetime would use the system zone.
     lo = F.lit(f"{start} 00:00:00").cast("timestamp")
     hi = F.lit(f"{end} 00:00:00").cast("timestamp")
     trades = spark.table(source)
     # Empty table with the source schema, so the write order is set before any data lands.
-    (
+    writer = (
         trades.limit(0)
         .writeTo(target)
         .using("iceberg")
         .partitionedBy(partitioning.days("event_ts"))
         .tableProperty("format-version", "2")
-        .createOrReplace()
     )
+    # Extra properties (e.g. Parquet row-group size) must be set before the first data file.
+    for key, value in (properties or {}).items():
+        writer = writer.tableProperty(key, value)
+    writer.createOrReplace()
     spark.sql(f"ALTER TABLE {target} WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY {order}")
     trades.where((F.col("event_ts") >= lo) & (F.col("event_ts") < hi)).writeTo(target).append()
 
