@@ -3,9 +3,9 @@
 ![ci](https://github.com/saleemdjima/pyspark-scale-lab/actions/workflows/ci.yaml/badge.svg)
 
 A batch lakehouse on AWS built from a full year of Binance spot trades: 20 symbols, 2025,
-525 GB of raw CSV. Spark on EMR Serverless writes Apache Iceberg tables registered in the
-Glue catalog; Athena queries them. Every layout and maintenance choice below was measured
-on this data, and the measurements are in this file.
+525 GB of raw CSV, 7.1 billion trades. Spark on EMR Serverless writes Apache Iceberg tables
+registered in the Glue catalog; Athena queries them. Every layout, tuning and maintenance
+choice below was measured on this data, and the measurements are in this file.
 
 ## Architecture
 
@@ -22,8 +22,8 @@ flowchart LR
         raw[("raw/<br/>525 GB CSV, byte for byte")]
         subgraph ICE["Apache Iceberg tables · AWS Glue Data Catalog"]
             direction TB
-            silver[("silver.trades<br/>2.17 B rows · days(event_ts)<br/>sorted by symbol, event_ts")]
-            gold[("gold.bars_1m<br/>1-minute OHLCV, VWAP")]
+            silver[("silver.trades<br/>7.1 B rows · 32.6 GB · days(event_ts)<br/>sorted by symbol, event_ts")]
+            gold[("gold.bars_1m<br/>10.5 M one-minute bars")]
             ref[("ref.symbols<br/>tick size, lot size")]
         end
     end
@@ -33,6 +33,7 @@ flowchart LR
         jsilver["silver.py<br/>insert-only MERGE"]
         jgold["gold.py<br/>rebuild whole days"]
         jref["ref.py<br/>replace snapshot"]
+        jchecks["completeness.py, gold_checks.py<br/>fail the run on any gap"]
     end
 
     ec2["Amazon EC2<br/>download, checksum, unzip"]
@@ -43,6 +44,8 @@ flowchart LR
     raw --> jsilver --> silver
     silver --> jgold --> gold
     raw --> jref --> ref
+    silver --> jchecks
+    gold --> jchecks
     silver -.-> athena
     gold -.-> athena
     ref -.-> athena
@@ -53,7 +56,7 @@ flowchart LR
     classDef table fill:#ffffff,stroke:#7aa116,stroke-width:2px,color:#16191f
     classDef analytics fill:#8c4fff,stroke:#5a2fb3,color:#ffffff
     class archives,api source
-    class ec2,jsilver,jgold,jref compute
+    class ec2,jsilver,jgold,jref,jchecks compute
     class raw storage
     class silver,gold,ref table
     class athena analytics
@@ -63,9 +66,9 @@ flowchart LR
     style EMR fill:#fff4eb,stroke:#ed7100
 ```
 
-Solid arrows are Spark or ingestion writes; dotted arrows are Athena reads. Terraform in
-`infra/` creates every AWS resource shown, plus IAM roles, KMS keys and budgets;
-`scripts/bootstrap_state.sh` creates the Terraform state bucket.
+Solid arrows are Spark or ingestion writes and the reads of the checks; dotted arrows are
+Athena reads. Terraform in `infra/` creates every AWS resource shown, plus IAM roles, KMS
+keys and budgets; `scripts/bootstrap_state.sh` creates the Terraform state bucket.
 
 Stack: EMR Serverless `emr-spark-8.0.0` (Spark 4.0.2, Iceberg 1.10.1, Python 3.13), Glue
 Data Catalog, S3 with KMS encryption, Athena, Terraform. Region `eu-central-1`.
@@ -77,7 +80,7 @@ Data Catalog, S3 with KMS encryption, Athena, Terraform. Region `eu-central-1`.
 | Column | Type | Note |
 |---|---|---|
 | `symbol` | string | |
-| `trade_id` | bigint | unique per symbol |
+| `trade_id` | bigint | unique and consecutive per symbol |
 | `event_ts` | timestamp | UTC, microseconds |
 | `price`, `quantity` | decimal(20, 8) | no floating point |
 | `is_buyer_maker` | boolean | |
@@ -91,28 +94,71 @@ Data Catalog, S3 with KMS encryption, Athena, Terraform. Region `eu-central-1`.
 `lab.gold.bars_1m`: one row per symbol and minute (open, high, low, close, volume,
 trade_count, notional, vwap, buy_volume, sell_volume). A run recomputes whole days from
 silver and replaces only those partitions (`overwritePartitions`), so it is idempotent.
+Prices are decimal(20, 8); `vwap` is decimal(38, 12).
 
 `lab.ref.symbols`: one row per symbol, replaced as a whole from a raw `exchangeInfo`
 snapshot kept under `raw/ref/`. Previous versions stay reachable as Iceberg snapshots.
 
+## Full-year load
+
+One month per EMR job, in series: two concurrent `MERGE` commits on the same table
+conflict, and one job already uses the 64-vCPU account quota (15 executors of 4 cores and
+a 4-core driver).
+
+| Month | Trades | Files | Silver job |
+|---|---|---|---|
+| January | 812,782,836 | 37 | 229 s |
+| February | 747,317,096 | 64 | 238 s |
+| March | 605,248,166 | 58 | 213 s |
+| April | 479,690,612 | 46 | 207 s |
+| May | 581,924,536 | 51 | 253 s |
+| June | 396,529,810 | 37 | 214 s |
+| July | 541,729,679 | 48 | 242 s |
+| August | 567,583,867 | 48 | 268 s |
+| September | 423,373,625 | 36 | 234 s |
+| October | 750,829,410 | 68 | 290 s |
+| November | 697,343,422 | 60 | 310 s |
+| December | 500,058,305 | 47 | 281 s |
+| **2025** | **7,104,411,364** | **600 (32.6 GB)** | |
+
+Gold was then rebuilt month by month, each month followed by its checks: 24 jobs, 55
+minutes, 10,506,426 bars (365 files, 507 MB).
+
+## Data quality
+
+Every check is a Spark job that exits non-zero on a failure, so a bad month stops the
+backfill instead of flowing downstream.
+
+- **Completeness.** Binance trade ids are consecutive per symbol, so a month is complete
+  when `max(trade_id) - min(trade_id) + 1 = count`, and each month starts one id after the
+  previous one ends. Result for 2025: 240 symbol-months, 0 missing and 0 duplicate trades,
+  96 s.
+- **Gold bar invariants**, in one pass: open, close and vwap within `[low, high]`, volume
+  positive, buy plus sell volume equal to volume.
+- **Silver to gold reconciliation**: trade count per symbol and day, compared with a full
+  outer join so that a day missing on either side shows up. Result: 0 mismatched days.
+- 10,506,426 bars out of 10,512,000 possible minutes; the 5,574 missing minutes have no
+  trade, which the reconciliation proves.
+
+The first version of the vwap check passed on a wrong table. The vwap was stored as
+`decimal(38, 6)` because Spark falls back to 6 digits of scale when a decimal division
+overflows, so a PEPEUSDT vwap of 0.000018103464 was stored as 0.000018, below the bar's
+low of 0.00001807. The check compared `decimal(38, 6)` with `decimal(20, 8)`, Spark
+rounded both to 6 digits, and the comparison turned into an equality. Both sides now cast
+to `decimal(38, 12)` before comparing, the division bounds its input types, and the fixed
+check failed on the old table (84,959 bars) before passing on the rebuilt one.
+
 ## Measured results
 
-Loaded so far: January to March 2025 in silver, January in gold.
-
-| Run | Rows | Files | Duration |
-|---|---|---|---|
-| silver, January | 812,782,836 | 37 (3.14 GB) | 229 s |
-| silver, February | +747,317,096 | 64 | 238 s |
-| silver, March | +605,248,166 | 58 | 213 s |
-| gold, January | 892,717 bars | 31 (41.9 MB) | 138 s |
-
-Cross-check: BTCUSDT on 2025-01-08 has 5,171,208 trades in the raw CSV, in silver and in
-gold.
+The experiments run on one week (2025-01-06 to 2025-01-12, 145,082,574 trades) or on
+January (812,782,836 trades), with a fixed cluster of 4 executors of 4 cores and dynamic
+allocation off. Each benchmark alternates its variants within one job, checks that they
+return the same rows, and is read from the Spark event log task by task.
 
 ### Sort order at write time
 
-The same week (2025-01-06 to 2025-01-12, 145,082,574 rows) written twice, sorted by
-`(symbol, event_ts)` and in arrival order. Bytes scanned by Athena:
+The same week written twice, sorted by `(symbol, event_ts)` and in arrival order. Bytes
+scanned by Athena:
 
 | Query | Sorted by symbol | Arrival order |
 |---|---|---|
@@ -124,6 +170,95 @@ The same week (2025-01-06 to 2025-01-12, 145,082,574 rows) written twice, sorted
 
 Sorting by symbol cuts single-symbol scans by 3 to 5 times and the table by 26 %; it costs
 11 % on a time-range query. The silver table keeps the symbol sort.
+
+### Parquet row-group size
+
+The sorted week written three times with `write.parquet.row-group-size-bytes` at 128, 32
+and 8 MB:
+
+| | 128 MB (default) | 32 MB | 8 MB |
+|---|---|---|---|
+| row groups in the 7 daily files | 7 | 20 | 74 |
+| Spark read tasks | 7 | 19 | 68 |
+| table size | 558.2 MB | 571.7 MB | 622.4 MB |
+| BTCUSDT, one day, scanned | 16.8 MB | 19.2 MB | 9.6 MB |
+| BCHUSDT, one week, scanned | 59.1 MB | 58.9 MB | 24.3 MB |
+| BTCUSDT, one week, scanned | 92.6 MB | 77.1 MB | 55.6 MB |
+| all symbols, 2025-01-08 14:00 UTC, scanned | 59.7 MB | 60.6 MB | 65.0 MB |
+
+- A daily file is smaller than 128 MB, so by default it holds a single row group. Spark
+  splits a file only at row-group boundaries, so the scan of a week had 7 tasks for 16
+  cores.
+- At 8 MB, the bytes Athena scans match a row-group-level model computed from the file
+  footers exactly (the `symbol` and `quantity` chunks of every row group whose `symbol`
+  range contains the symbol). At 128 and 32 MB it scans less than that model, so it also
+  skips pages inside a row group.
+- The price of 8 MB row groups is 11.5 % more storage and a slower time-range scan. Silver
+  keeps the default: the file size, not the row-group setting, is what is small here.
+
+### Broadcast versus sort-merge join
+
+The week joined with `ref.symbols` (20 rows) and aggregated per asset:
+
+| Table | Read tasks | Sort-merge join | Broadcast hash join |
+|---|---|---|---|
+| silver, first run | 7 | 81.6 s, 72.5 s | 99.0 s, 106.3 s |
+| copy, 128 MB row groups | 7 | 64.9 s, 61.8 s | 51.2 s, 52.8 s |
+| copy, 8 MB row groups | 68 | 79.2 s, 66.7 s | 38.2 s, 36.7 s |
+
+The first run made the broadcast join look slower. The event log shows a straggler: in
+that run one of the four executors processed rows at half the rate of the others, on the
+same tasks and bytes. With only 7 large scan tasks, the task that landed on it set the
+length of the stage; the sort-merge join's 29 smaller tasks rebalanced around it. On a
+healthy cluster the broadcast join wins, and 8 MB row groups make it 28 % faster again,
+at the cost of 80 % more CPU in the scan.
+
+The same join found that 84 % of BNBUSDT trades in January 2025 are off today's 0.1 tick
+grid, and none are off the 0.01 grid: the tick size changed since. Joining history to
+current reference data needs reference rows dated by validity (SCD type 2).
+
+### Shuffle partitions
+
+January de-duplicated on `(symbol, trade_id)` (4.2 to 4.9 GB shuffled):
+
+| `spark.sql.shuffle.partitions` | Run 1 | Run 2 | Shuffle written | Disk spill |
+|---|---|---|---|---|
+| 16 | 83.8 s | 74.8 s | 4.17 GB | 4.3 to 4.6 GB, reduce side |
+| 37 | 84.5 s | 73.2 s | 4.23 GB | 4.2 to 4.3 GB, reduce side |
+| 72 | 42.9 s | 42.3 s | 4.34 GB | none |
+| 200 | 40.7 s | 40.5 s | 4.58 GB | none |
+| 2000 | 56.7 s | 52.9 s | 4.92 GB | 1.37 GB, map side |
+| 200, AQE on | 41.6 s | 42.2 s | 4.58 GB | none, 200 partitions kept |
+| 2000, AQE on | 54.4 s | 52.9 s | 4.92 GB | 1.37 GB, map side, coalesced to 500 |
+
+- With 37 partitions, each holds about 114 MB of compressed shuffle data but 22 million
+  rows, and the de-duplication's hash table holds them uncompressed: almost the whole
+  shuffle spills and the job takes twice as long. Compressed shuffle size understates task
+  memory by an order of magnitude here.
+- With 2000 partitions, every map task sorts and writes 2000 blocks: 80 % more CPU in the
+  map stage, 7.5 % more bytes and a map-side spill.
+- AQE coalesces partitions after the shuffle is written, so it does not recover the
+  map-side cost of a high starting value.
+- 72 and 200 run equally fast; 200 is kept for headroom.
+
+### Skewed join
+
+January joined to `ref.symbols` with a forced sort-merge join on `symbol`, 200 partitions:
+
+| Variant | Run 1 | Run 2 | Longest task / median | Shuffle written |
+|---|---|---|---|---|
+| AQE off | 345.0 s | 364.5 s | 304 s / 10 s | 5.62 GB |
+| AQE skew join | 190.7 s | 187.9 s | 94 s / 23 s | 5.62 GB |
+| salted, 32 salts | 216.0 s | 214.5 s | 48 s / 12 s | 8.78 GB |
+
+- With 20 keys, only 18 of the 200 partitions get data, and the largest task reads 136
+  million rows.
+- AQE splits the heavy partitions by compressed bytes, so some partitions with many rows
+  but few bytes are not split enough.
+- Salting on `trade_id mod 32` (deterministic, so a retried task gets the same rows)
+  balances the tasks best, but reading and shuffling the salt adds 56 % to the shuffle.
+- The right fix for this join is not to shuffle at all: the reference table has 20 rows,
+  and a broadcast join has no skew.
 
 ### Partition evolution, days to hours
 
@@ -149,30 +284,14 @@ One day landed as 24 hourly appends, then `rewrite_data_files` (sort strategy) a
 A second maintenance run rewrites and deletes nothing. The single file scans less but runs
 slower: one 125 MB file gives Athena less parallelism than 24 small ones.
 
-### Broadcast versus sort-merge join
-
-Silver week joined with `ref.symbols` (20 rows), aggregated per asset, 4 fixed executors of
-4 cores:
-
-| Round | Sort-merge join | Broadcast hash join |
-|---|---|---|
-| 1 | 81.6 s | 99.0 s |
-| 2 | 72.5 s | 106.3 s |
-
-The broadcast join loses. The Spark event log shows why: each daily file holds one Parquet
-row group, so the scan has 7 tasks for 16 cores, and with a broadcast the whole computation
-runs in those 7 tasks. The sort-merge join shuffles 993.5 MB and uses more CPU in total, but
-spreads the work over 29 tasks. Next experiment: more row groups per file.
-
-The same join found that 84 % of BNBUSDT trades in January 2025 are off today's 0.1 tick
-grid, and none are off the 0.01 grid: the tick size changed since. Joining history to
-current reference data needs reference rows dated by validity (SCD type 2).
-
 ### Still open
 
-BCHUSDT is 0.3 % of the week's rows but its one-week scan reads 59 MB. Page-level skipping
-is confirmed (one row group per file, yet a BTCUSDT day reads a third of the column), so
-this gap is not explained yet.
+- With 128 and 32 MB row groups, the BCHUSDT week reads about 8.4 MB per row group it
+  touches, whatever the column chunk size. This is consistent with a minimum read size in
+  Athena's Parquet reader, not confirmed.
+- The scan of January has 27 tasks with 16 shuffle partitions and 37 from 200 up: Iceberg's
+  split planning appears to take `spark.sql.shuffle.partitions` into account, not
+  confirmed in its code.
 
 ## Running it
 
@@ -186,15 +305,15 @@ uv run pytest                                   # local Spark, Hadoop catalog, n
 terraform -chdir=infra init -backend-config=backend.hcl
 terraform -chdir=infra apply
 
-B=$(terraform -chdir=infra output -raw bucket_name)
-scripts/submit_emr.sh silver --input "s3://$B/raw/monthly/*/*-2025-01.csv"
-scripts/submit_emr.sh gold --start 2025-01-01 --end 2025-01-31
+scripts/backfill.sh silver 2025-01 2025-12      # one EMR job per month, stops at the first failure
+scripts/submit_emr.sh completeness              # trade-id gaps for every symbol and month
+scripts/backfill.sh gold 2025-01 2025-12        # gold, then gold_checks, month by month
 scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
-scripts/athena.sh "SELECT count(*) FROM silver.trades"
+scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
 ```
 
 - `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
-  (`-dirty` if `src/` has uncommitted changes).
+  (`-dirty` if the working tree has uncommitted changes).
 - It runs the module with `--catalog glue`, waits for the end, and prints the duration and
   the billed vCPU-hours and GB-hours.
 - `SPARK_CONF` sizes the job, `NAME` labels the run.
@@ -207,11 +326,14 @@ src/pyspark_scale_lab/
   silver.py                raw CSV to lab.silver.trades, schema migration, MERGE
   gold.py                  silver to lab.gold.bars_1m
   ref.py                   exchangeInfo snapshot to lab.ref.symbols
+  completeness.py          trade-id gaps per symbol and month
+  gold_checks.py           bar invariants and silver to gold reconciliation
   maintenance.py           compaction and snapshot expiry
-  bench_sort.py, bench_join.py, partition_evolution.py, small_files.py
+  bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
+  partition_evolution.py, small_files.py
                            the experiments above
-  job.py, features.py      shared transformations (bars, time columns)
-scripts/                   EMR submit, Athena helper, ingestion and snapshot scripts
+  job.py, features.py      shared transformations (bars, vwap, time columns)
+scripts/                   EMR submit, backfill, Athena helper, ingestion and snapshot scripts
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, IAM, budgets
 tests/                     pytest on local Spark and a temporary Iceberg warehouse
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
@@ -221,5 +343,5 @@ config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 
 CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (strict),
 `pytest`, `terraform fmt`, `terraform validate` and Checkov. Pre-commit hooks add Bandit,
-gitleaks and private-key detection. IAM policies grant the
-EMR role access to its own prefixes and Glue databases only.
+gitleaks and private-key detection. IAM policies grant the EMR role access to its own
+prefixes and Glue databases only.
