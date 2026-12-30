@@ -53,7 +53,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "logs" {
   }
 }
 
-# Only the S3 logging service may write, and only logs coming from the lab bucket of this account.
+# Only the S3 logging service may write, and only logs coming from the lab and DAG buckets of this account.
 # Any request that is not HTTPS with TLS 1.2 or newer is refused.
 data "aws_iam_policy_document" "logs_delivery" {
   statement {
@@ -69,7 +69,7 @@ data "aws_iam_policy_document" "logs_delivery" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = [aws_s3_bucket.lab.arn]
+      values   = concat([aws_s3_bucket.lab.arn], aws_s3_bucket.mwaa[*].arn)
     }
     condition {
       test     = "StringEquals"

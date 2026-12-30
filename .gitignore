@@ -243,3 +243,6 @@ infra/backend.hcl
 .vscode
 # Airflow virtual env
 .venv-airflow/
+
+# Local Airflow home: SQLite DB, logs, generated secrets
+airflow/.home/
