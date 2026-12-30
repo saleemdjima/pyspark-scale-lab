@@ -17,6 +17,8 @@ SETTINGS = {
     "static-2000": {"spark.sql.adaptive.enabled": "false", "spark.sql.shuffle.partitions": "2000"},
     "aqe-200": {"spark.sql.adaptive.enabled": "true", "spark.sql.shuffle.partitions": "200"},
     "aqe-2000": {"spark.sql.adaptive.enabled": "true", "spark.sql.shuffle.partitions": "2000"},
+    "static-37": {"spark.sql.adaptive.enabled": "false", "spark.sql.shuffle.partitions": "37"},
+    "static-72": {"spark.sql.adaptive.enabled": "false", "spark.sql.shuffle.partitions": "72"},
 }
 
 
@@ -37,6 +39,7 @@ def main() -> None:
     parser.add_argument("--end", required=True, type=date.fromisoformat, help="Last day, inclusive")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--catalog", choices=["hadoop", "glue"], default="hadoop")
+    parser.add_argument("--settings", nargs="+", choices=list(SETTINGS), default=list(SETTINGS))
     args = parser.parse_args()
 
     spark = build_spark(
@@ -47,7 +50,8 @@ def main() -> None:
     results: dict[str, list[tuple[object, ...]]] = {}
     # Alternate the settings so warm-up and cluster drift hit all of them equally.
     for round_no in range(args.rounds):
-        for name, confs in SETTINGS.items():
+        for name, confs in args.settings:
+            confs = SETTINGS[name]
             apply_settings(spark, confs)
             # Label the Spark jobs so the event log maps each stage to its setting.
             spark.sparkContext.setJobDescription(f"{name} round={round_no}")
