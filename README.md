@@ -256,6 +256,80 @@ and AVAXUSDT (293) first; BTC, ETH and six others have none. Scores are reported
 symbol, so these symbols are judged on slightly fewer minutes, not mixed with the liquid
 ones.
 
+## ML model: LightGBM against HAR
+
+`ml_train.py` trains on the training set locally and tracks everything in MLflow: dataset
+id, gold snapshot, git sha, parameters, metrics per fold and per symbol.
+
+- **Walk-forward.** Five folds train on January to June, then add one month at a time and
+  test on July to November. The last 5 minutes before each test month are dropped
+  (embargo), because their labels overlap it. December is scored once, at the end.
+- **Two references.** Persistence (`rv_next_5m = rv_5m`) gives the skill,
+  `1 - MAE_model / MAE_persistence`, computed per symbol. HAR (Corsi, 2009) regresses the
+  next 5 minutes on the last 5, 15 and 60 minutes: four coefficients fitted by least
+  squares, nothing to tune. It measures what the gradient-boosted trees add beyond the
+  volatility itself.
+- **Selection.** Four LightGBM settings (`num_leaves` 31 or 127, `min_child_samples` 100
+  or 1000) are compared on their worst fold. The final model uses the median best
+  iteration of the folds.
+
+| Measured | HAR | LightGBM |
+|---|---|---|
+| Median skill, folds July to November | 18.9 to 22.0 % | 21.3 to 24.5 % |
+| Median skill, December holdout | 21.65 % | 24.29 % |
+| Symbols beating persistence, December | 20 of 20 | 20 of 20 |
+| QLIKE, December | 0.752 | 0.701 |
+
+- **The four LightGBM settings land within 0.1 point** of each other on every fold. The
+  one with 127 leaves and 100 samples per leaf was kept, with 262 trees.
+- **Against HAR, LightGBM gains a median 3.4 % of MAE per symbol** in December. Most of
+  the forecast is the recent volatility, which HAR already captures.
+- **October is the exception.** LightGBM has the better MAE but a worse QLIKE than HAR
+  (about 0.72 against 0.633). QLIKE punishes under-forecasts of large moves, so this
+  points to a few volatile minutes; not analysed yet.
+- **Registry.** The model passes the acceptance rule (median skill of 5 % or more, 15
+  symbols or more beating persistence), is registered as `volatility-5m` version 1 and
+  takes the `champion` alias. A second run with the same data and code gave the same
+  scores to the last digit; it stays `challenger`, because promotion requires being
+  strictly better. A run on a sample never registers.
+- **No pickle.** The model is logged as code (`ml_model.py`) with the LightGBM booster as
+  a text file, so it loads under any Python that has the pinned libraries.
+
+## Serving: MLServer on KServe
+
+The `champion` model is copied from the registry into a container image, one image per
+model version (`serving/`). [MLServer](https://github.com/SeldonIO/MLServer) answers the
+V2 inference protocol (`/v2/models/volatility-5m/infer`). KServe, in Standard mode, turns
+an `InferenceService` into a Kubernetes Deployment and Service, without Knative. It runs
+on a local [kind](https://kind.sigs.k8s.io/) cluster.
+
+- **Python 3.12 in the image.** `mlserver-mlflow` does not support 3.13 yet. Nothing is
+  unpickled, so the version gap with training is safe, and the parity check proves it.
+- **Locked down.** Read-only root filesystem, non-root user, all capabilities dropped,
+  `/tmp` as the only writable path. Readiness waits for the model to load.
+- **Parity.** `check_parity.py` sends 50 December rows to the server and compares them
+  with the MLflow model loaded locally. The difference is 0.0, in Docker and through
+  Kubernetes.
+
+Load test (`load_test.py`, 200 requests per case, container limited to 2 CPUs):
+
+| One row per request | Requests/s | p50 | p99 |
+|---|---|---|---|
+| Default image, 1 in flight | 13 | 94 ms | 109 ms |
+| Default image, 16 in flight | 19 | 808 ms | 1,001 ms |
+| `OMP_NUM_THREADS=1`, 1 in flight | 121 | 8.1 ms | 10.4 ms |
+| `OMP_NUM_THREADS=1`, 2 workers, 16 in flight | 222 | 70 ms | 95 ms |
+
+- **One OpenMP thread is about 10 times faster.** LightGBM starts one thread per host
+  core (12 here) inside a 2-CPU quota, and the threads wait for each other. The image now
+  sets one thread, and the deployment runs one MLServer worker per CPU.
+- **The cost is per request, not per row.** 100 rows per request give about 8,000 rows/s
+  against 121 for single rows: HTTP, JSON and DataFrame conversion dominate. A portfolio
+  rescored every day belongs in a batch job, not in this endpoint.
+- **Through `kubectl port-forward` on kind,** the same setup gives 84 requests/s for
+  single rows and 185 with 16 in flight. The tunnel adds about 2.6 ms per request, so it
+  is used to check the service, not to benchmark it.
+
 ## Measured results
 
 The experiments run on one week (2025-01-06 to 2025-01-12, 145,082,574 trades) or on
@@ -405,6 +479,8 @@ slower: one 125 MB file gives Athena less parallelism than 24 small ones.
   not see the data as already sorted. Ordering all windows by one precomputed column
   brings the plan to a single sort (checked on the local plan); the effect on the EMR
   run time is not measured yet.
+- In October, LightGBM has a better MAE but a worse QLIKE than HAR. Per-day errors should
+  show whether a few volatile days explain it.
 
 ## Running it
 
@@ -424,6 +500,24 @@ scripts/backfill.sh gold 2025-01 2025-12        # gold, then gold_checks, month 
 scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
 scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
 scripts/submit_emr.sh ml_dataset --output-root s3://<bucket>/ml/datasets   # training set + manifest
+```
+
+Training and serving run locally, against an MLflow server and a kind cluster:
+
+```bash
+uv run mlflow server --backend-store-uri sqlite:///mlflow/mlflow.db \
+  --artifacts-destination mlflow/artifacts --host 127.0.0.1 --port 5000
+uv run python -m pyspark_scale_lab.ml_train --dataset data/ml/<dataset id>   # folds, holdout, registry
+
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000 \
+  uv run mlflow artifacts download -u models:/volatility-5m@champion -d serving/model
+docker build -t volatility-5m:v1 serving/
+kind create cluster --name market-lab && kind load docker-image volatility-5m:v1 --name market-lab
+# cert-manager, then the kserve-crd and kserve-resources charts with deploymentMode=Standard
+kubectl apply -f serving/inferenceservice.yaml
+kubectl port-forward svc/volatility-5m-predictor 8080:80   # in another terminal
+uv run python serving/check_parity.py --data data/ml/<dataset id>/data/month=2025-12
+uv run python serving/load_test.py --data data/ml/<dataset id>/data/month=2025-12
 ```
 
 - `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
@@ -459,10 +553,13 @@ src/pyspark_scale_lab/
   gold_checks.py           bar invariants and silver to gold reconciliation
   maintenance.py           compaction and snapshot expiry
   ml_dataset.py            point-in-time training set for the volatility forecast
+  ml_train.py              walk-forward training, HAR reference, MLflow tracking and registry
+  ml_model.py              the MLflow model as code (LightGBM booster, prediction)
   bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
   partition_evolution.py, small_files.py
                            the experiments above
   job.py, features.py      shared transformations (bars, vwap, time columns)
+serving/                   MLServer image, KServe InferenceService, parity check, load test
 airflow/dags/              market_trades_monthly.py, the monthly DAG
 airflow/tests/             DAG tests, run in .venv-airflow
 airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
