@@ -52,7 +52,8 @@ aws s3 cp "$BUILD/pyspark_scale_lab.zip" "${CODE}/pyspark_scale_lab.zip" --only-
 aws s3 cp "src/pyspark_scale_lab/${MODULE}.py" "${CODE}/entry/${MODULE}.py" --only-show-errors
 
 # Job driver as JSON, built by Python so arguments are quoted correctly.
-python3 - "$BUILD/driver.json" "${CODE}/entry/${MODULE}.py" "--py-files ${CODE}/pyspark_scale_lab.zip --conf spark.jars=${ICEBERG_JAR} ${PYTHON_CONF} ${SPARK_CONF}" \
+# spark.lab.code_rev lets a job record which commit produced its output.
+python3 - "$BUILD/driver.json" "${CODE}/entry/${MODULE}.py" "--py-files ${CODE}/pyspark_scale_lab.zip --conf spark.jars=${ICEBERG_JAR} --conf spark.lab.code_rev=${REV} ${PYTHON_CONF} ${SPARK_CONF}" \
   --catalog glue --warehouse "$WAREHOUSE" "$@" <<'PYEOF'
 import json, sys
 
