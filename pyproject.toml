@@ -21,11 +21,17 @@ build-backend = "uv_build"
 dev = [
     "bandit>=1.9.4",
     "mypy>=2.4.1",
+    "pandas-stubs>=3.1.2.261202",
     "pip-audit>=2.10.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+]
+ml = [
+    "lightgbm==4.7.0",
+    "mlflow==3.19.0",
+    "scikit-learn>=1.10.0",
 ]
 
 [tool.ruff]
@@ -127,3 +133,6 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 fail_under = 75
+
+[tool.uv]
+default-groups = ["dev", "ml"]

@@ -249,3 +249,6 @@ airflow/.home/
 
 # Terraform plan files hold resolved values, sensitive ones included
 *.tfplan
+
+# Mlflow : local artefact and base
+mlflow/
