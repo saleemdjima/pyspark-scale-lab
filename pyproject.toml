@@ -79,7 +79,7 @@ select = [
 
 # For third party library
 [tool.ruff.lint.isort]
-known-third-party = ["airflow"]
+known-third-party = ["airflow", "mlflow"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

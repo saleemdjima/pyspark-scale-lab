@@ -227,8 +227,15 @@ def run(df: pd.DataFrame, manifest: dict[str, Any], register: bool = True) -> di
             model = fit_lgbm(train, None, final_params)
             table = score(holdout, predict_lgbm(model, holdout))
             result = summary(table)
+            har_table = score(holdout, predict_har(fit_har(train), holdout))
+            har_result = summary(har_table)
+            vs_har = float((1 - table["mae_model"] / har_table["mae_model"]).median())
             mlflow.log_metrics({f"holdout_{k}": v for k, v in result.items()})
-            mlflow.log_table(table.reset_index(), artifact_file="holdout_by_symbol.json")
+            mlflow.log_metrics({f"holdout_har_{k}": v for k, v in har_result.items()})
+            mlflow.log_metric("holdout_median_skill_vs_har", vs_har)
+            mlflow.log_table(
+                table.join(har_table, suffixes=("", "_har")).reset_index(), artifact_file="holdout_by_symbol.json"
+            )
             accepted = passes(result) and all(passes(s) for s in best_folds)
             version, promoted = None, False
             if register:
@@ -239,7 +246,15 @@ def run(df: pd.DataFrame, manifest: dict[str, Any], register: bool = True) -> di
                 if promoted:
                     client.set_registered_model_alias(MODEL_NAME, "champion", version)
             mlflow.set_tags({"accepted": str(accepted), "promoted": str(promoted)})
-    return {"params": final_params, "holdout": result, "accepted": accepted, "promoted": promoted, "version": version}
+    return {
+        "params": final_params,
+        "holdout": result,
+        "holdout_har": har_result,
+        "median_skill_vs_har": vs_har,
+        "accepted": accepted,
+        "promoted": promoted,
+        "version": version,
+    }
 
 
 def main() -> None:

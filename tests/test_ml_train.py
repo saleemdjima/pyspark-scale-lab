@@ -41,6 +41,14 @@ def synthetic(symbols: tuple[str, ...] = ("AAA", "BBB", "CCC"), freq: str = "1h"
     return df
 
 
+@pytest.fixture
+def tracking(tmp_path: Path) -> Path:
+    """Tracking database and artifacts both under tmp_path; by default artifacts would land in ./mlruns."""
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path}/mlflow.db")
+    mlflow.create_experiment(MODEL_NAME, artifact_location=(tmp_path / "artifacts").as_uri())
+    return tmp_path
+
+
 def test_folds_expand_and_december_is_held_out() -> None:
     assert [(t[0], t[-1], v) for t, v in FOLDS] == [
         ("2025-01", "2025-06", "2025-07"),
@@ -98,10 +106,10 @@ def test_model_code_uses_the_same_epsilon() -> None:
     assert ml_model.EPS == EPS
 
 
-def test_run_registers_a_challenger_that_serves_predictions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("tracking")
+def test_run_registers_a_challenger_that_serves_predictions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ml_train, "GRID", [{"num_leaves": 7, "min_child_samples": 20}])
     monkeypatch.setattr(ml_train, "BASE_PARAMS", {**ml_train.BASE_PARAMS, "n_estimators": 50})
-    mlflow.set_tracking_uri(f"sqlite:///{tmp_path}/mlflow.db")
     df = synthetic()
 
     result = ml_train.run(df, {"dataset_id": "test", "gold_snapshot_id": 1, "code_rev": "abc1234"})
@@ -112,18 +120,19 @@ def test_run_registers_a_challenger_that_serves_predictions(tmp_path: Path, monk
     assert result["version"] == "1"
     assert len(pred) == 10
     assert (pred >= 0).all()
-    assert result["holdout"]["median_skill"] > 0
+    assert result["holdout"]["median_skill"] > 0  # persistence is 2x too high on synthetic data
+    assert result["holdout_har"]["median_skill"] > 0  # HAR learns the 0.5 factor through its intercept
+    assert np.isfinite(result["median_skill_vs_har"])
 
-    # A request with one symbol must map it to its training category, not to code 0.
     mixed = df[FEATURE_COLUMNS].iloc[::500].astype({"symbol": str})
     only_ccc = mixed[mixed["symbol"] == "CCC"]
     assert model.predict(only_ccc) == pytest.approx(model.predict(mixed)[(mixed["symbol"] == "CCC").to_numpy()])
 
 
-def test_a_sampled_run_never_touches_the_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("tracking")
+def test_a_sampled_run_never_touches_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ml_train, "GRID", [{"num_leaves": 7, "min_child_samples": 20}])
     monkeypatch.setattr(ml_train, "BASE_PARAMS", {**ml_train.BASE_PARAMS, "n_estimators": 20})
-    mlflow.set_tracking_uri(f"sqlite:///{tmp_path}/mlflow.db")
 
     result = ml_train.run(
         synthetic(freq="6h"), {"dataset_id": "t", "gold_snapshot_id": 1, "code_rev": "x"}, register=False
