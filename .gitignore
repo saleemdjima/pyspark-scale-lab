@@ -252,3 +252,4 @@ airflow/.home/
 
 # Mlflow : local artefact and base
 mlflow/
+mlruns/
