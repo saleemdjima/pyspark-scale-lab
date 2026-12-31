@@ -111,10 +111,10 @@ much the gradient boosting adds.
 | Registry | MLflow model `volatility-5m`, aliases `champion` and `challenger`. A new model is registered as challenger and promoted only if it beats both the champion and the baseline on the holdout |
 | Packaging | MLflow pyfunc with its input and output signature; the conda/pip environment is pinned |
 | Online serving | KServe `InferenceService` with the MLServer runtime (V2 inference protocol), RawDeployment mode, on a local kind cluster. Load test reports p50/p99 latency and requests per second |
-| Batch inference | `mlflow.pyfunc.spark_udf` with the same model URI, written to Iceberg `gold.predictions`, partitioned by day and rewritten with `overwritePartitions` so that a rerun is idempotent |
-| Monitoring | daily PSI of each feature against the training reference (alert above 0.2), and daily skill once the labels are known. Two consecutive days below zero trigger a retraining run |
-| Orchestration | the monthly DAG gains `build_dataset`, `train`, `evaluate`, `promote` tasks after `gold_checks` |
-| CI | model contract test (input schema, output shape and range), and a "beats the baseline" test on a frozen sample |
+| Batch inference | `mlflow.pyfunc.spark_udf` on a copy of the registered version in S3 (`ml/models/volatility-5m/v<n>/`, never overwritten), in a venv packed inside the EMR image and shipped with `spark.archives`. HAR is scored next to it. Written to Iceberg `gold.predictions`, partitioned by model version and day, with `overwritePartitions` so that a rerun is idempotent |
+| Monitoring | daily PSI of each numeric feature against its training deciles, logged with the model (alert above 0.2), and daily skill once the labels are known, in `gold.feature_drift` and `gold.model_daily`. Two consecutive calendar days below zero for LightGBM set `retrain_needed` in a status file |
+| Orchestration | after `gold_checks`: `ml_predict`, `ml_monitor`, then `retrain_needed` (short circuit) and `ml_dataset`. Training, evaluation and promotion stay manual, because the MLflow server is local and MWAA cannot reach it |
+| CI | model contract test (signature, output, refusal of a missing column, types sent by the serving clients), and the acceptance rule on a frozen sample of real data |
 
 Batch and online inference load the same registered version. Features are computed by the
 same code in both paths, which avoids training-serving skew.
@@ -133,5 +133,16 @@ same code in both paths, which avoids training-serving skew.
 - Whether the online service should compute features itself or receive them.
   - First version: it receives them, and the contract test checks the schema.
   - A shared feature definition (feature store) is out of scope.
-- Whether MLflow artifacts go to S3 or stay local. Local is enough for the kind demo;
-  S3 is needed as soon as EMR runs `spark_udf`.
+- Whether MLflow artifacts go to S3 or stay local. Decided: the tracking server stays
+  local, and each published version is copied to S3 with its HAR coefficients and drift
+  reference (`scripts/publish_model.sh`).
+
+## Measured after the build
+
+- December batch on EMR: 89 s, 888,698 forecasts per model. LightGBM matches the local
+  model exactly on the 14,671 shared rows; HAR differs on one row by 1e-15.
+- December monitoring: no day with a negative skill, so no retraining. The PSI alerts
+  follow the calendar, not the model: weekends average 0.60 on `rv_60m` against 0.14 on
+  weekdays, and the correlation of that PSI with the day's skill is 0.06. A daily PSI
+  against a whole-year reference confuses seasonality with drift; a reference per day
+  type or a 7-day window is the next step. The skill rule is kept as the trigger.

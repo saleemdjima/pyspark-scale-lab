@@ -162,7 +162,15 @@ Serverless, and Spark does all the work.
 ```text
 raw_month_ready  >>  silver  >>  completeness  >>  gold  >>  gold_checks
   S3KeySensor          EmrServerlessStartJobOperator (deferrable), pool "emr"
+
+gold_checks  >>  ml_predict  >>  ml_monitor  >>  retrain_needed  >>  ml_dataset
+                                                 ShortCircuitOperator
 ```
+
+The model tasks score the month with the published version, monitor it, and rebuild the
+training set only when the status asks for retraining. Training stays manual: the MLflow
+server runs locally and MWAA cannot reach it. The DAG tests cover these tasks; the MWAA
+run above predates them.
 
 | Choice | Why |
 |---|---|
@@ -329,6 +337,57 @@ Load test (`load_test.py`, 200 requests per case, container limited to 2 CPUs):
 - **Through `kubectl port-forward` on kind,** the same setup gives 84 requests/s for
   single rows and 185 with 16 in flight. The tunnel adds about 2.6 ms per request, so it
   is used to check the service, not to benchmark it.
+
+## Batch scoring and monitoring
+
+Online serving answers one request at a time. The dashboard and the monitoring read
+every minute of a month, so the same model version also scores in batch on EMR
+(`ml_predict.py`), into the Iceberg table `gold.predictions`. Each row is the forecast
+made at that minute with the data known at that minute: a replay of what the service
+would have answered.
+
+- **Same model, same features.** The registered version is copied once to
+  `s3://<bucket>/ml/models/volatility-5m/v<n>/`, next to the HAR coefficients and the
+  drift reference of the same training run (`scripts/publish_model.sh`). A folder is never
+  overwritten; a new model is a new version. The job loads it with
+  `mlflow.pyfunc.spark_udf` and builds its features with the code of the training set.
+- **A packed Python environment.** The EMR image has Python 3.13 without NumPy, pandas or
+  LightGBM, and EMR Serverless publishes no base image for 8.0.0 to extend.
+  `scripts/build_ml_env.sh` builds a venv inside the EMR image, packs it with `venv-pack`
+  and names it by the hash of its requirements; Spark unpacks it on every executor
+  (`spark.archives`).
+- **Idempotent.** Rows are partitioned by model version and day and written with
+  `overwritePartitions`: a rerun replaces the same days of the same version.
+
+December on EMR: 89 seconds, 888,698 forecasts per model for the 20 symbols. On the
+14,671 rows the training set and the table share, LightGBM is identical to the local
+model (largest difference 0.0); HAR differs on one row by 1e-15, from the order of a sum.
+
+`ml_monitor.py` then compares each day with training, once its labels are known:
+
+- **Drift.** The PSI of each of the 10 numeric features against its training deciles,
+  `sum((a - e) * ln(a / e))` over the bins, shares floored at 1e-4. Above 0.2 is an alert.
+- **Skill.** The training metrics, per day: median skill over symbols, symbols beating
+  persistence, mean QLIKE. Written to `gold.feature_drift` and `gold.model_daily`.
+- **Retraining.** Two calendar days in a row with a negative median skill for LightGBM.
+  The job writes a status file that the DAG reads.
+
+| December, per day | HAR | LightGBM |
+|---|---|---|
+| Median skill | 18.7 to 25.0 % | 21.5 to 26.4 % |
+| Mean of the daily median skill | 21.8 % | 24.1 % |
+| Fewest symbols beating persistence | 20 of 20 | 19 of 20 |
+| Mean QLIKE | 0.754 | 0.702 |
+
+- **No retraining needed:** no day has a negative skill. The 879,447 labelled rows are
+  exactly the December rows of the training set, rebuilt from gold by another job.
+- **The drift alerts are the calendar.** Seven features cross 0.2 on 5 to 13 days. For
+  `rv_60m`, the 8 weekend days average 0.60 against 0.14 on weekdays, and the 12 alerts
+  are weekends, the holidays (24, 25, 30 and 31 December) and 1 December. The correlation
+  between that PSI and the day's skill is 0.06. Calm days fill the low bins of a
+  reference that mixes the whole year, while the model does as well as usual. This is
+  why the skill, not the PSI, triggers retraining. A reference per day type or a 7-day
+  window would make the PSI useful as an alert.
 
 ## Measured results
 
@@ -520,11 +579,22 @@ uv run python serving/check_parity.py --data data/ml/<dataset id>/data/month=202
 uv run python serving/load_test.py --data data/ml/<dataset id>/data/month=2025-12
 ```
 
+Batch scoring and monitoring run on EMR with the published model:
+
+```bash
+MODEL_ROOT="$(scripts/publish_model.sh)"   # model, HAR coefficients, drift reference
+PYTHON_ENV="$(scripts/build_ml_env.sh)"    # packed venv, built once per requirements
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_predict --model-root "$MODEL_ROOT" \
+  --start 2025-12-01 --end 2025-12-31
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_monitor --model-root "$MODEL_ROOT" \
+  --start 2025-12-01 --end 2025-12-31 --status-uri s3://<bucket>/ml/monitoring/2025-12/status
+```
+
 - `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
   (`-dirty` if the working tree has uncommitted changes).
 - It runs the module with `--catalog glue`, waits for the end, and prints the duration and
   the billed vCPU-hours and GB-hours.
-- `SPARK_CONF` sizes the job, `NAME` labels the run.
+- `SPARK_CONF` sizes the job, `NAME` labels the run, `PYTHON_ENV` loads the packed venv.
 
 Airflow runs in its own virtual environment, with the same version and constraints as
 MWAA. The DAG runs on Airflow workers, while the Spark code runs on EMR with another
@@ -555,6 +625,8 @@ src/pyspark_scale_lab/
   ml_dataset.py            point-in-time training set for the volatility forecast
   ml_train.py              walk-forward training, HAR reference, MLflow tracking and registry
   ml_model.py              the MLflow model as code (LightGBM booster, prediction)
+  ml_predict.py            batch scoring of LightGBM and HAR into lab.gold.predictions
+  ml_monitor.py            daily feature drift (PSI) and skill, retraining status
   bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
   partition_evolution.py, small_files.py
                            the experiments above
@@ -567,13 +639,33 @@ scripts/                   EMR submit, backfill, Athena helper, ingestion, code 
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
 docs/design/               design docs written before the code (ML volatility forecast)
 tests/                     pytest on local Spark and a temporary Iceberg warehouse
+tests/data/                frozen sample of the training set, for the model tests
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
 
 ## Quality checks
 
 CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (strict),
-`pytest`, `terraform fmt`, `terraform validate` and Checkov. The DAG tests run locally in
-`.venv-airflow`. Pre-commit hooks add Bandit,
-gitleaks and private-key detection. IAM policies grant the EMR role access to its own
+Bandit, `pytest`, `terraform fmt`, `terraform validate`, Checkov and Gitleaks. The DAG
+tests run in a separate job with MWAA's Airflow version and constraints. Pre-commit hooks
+run the linters, mypy, Bandit and Gitleaks locally, plus private-key detection and a 1 MB
+limit on added files.
+
+Two tests guard the model:
+
+- **Contract.** A model logged by the training code must list the 13 features with their
+  types, return one finite, non-negative value per row and refuse a missing column. The
+  types the serving clients send (V2 `BYTES`, `INT32`, `FP64`) must match its signature.
+  On its first run, this test found that the synthetic test data had the calendar
+  features as floats, while the real model declares integers.
+- **Frozen sample.** 8,000 real rows, 300 from January to November and 100 from December
+  per symbol (810 KB, `scripts/freeze_ml_sample.py`, the source dataset id in the Parquet
+  metadata). LightGBM with the v1 settings is retrained in under a second and must pass
+  the acceptance rule on December. Over four sampling seeds it scores 19 to 23 % with 18
+  to 20 symbols, against 5 % and 15, so the test is not flaky. On small samples HAR can
+  score higher than LightGBM: the trees pull ahead with the full 10.5 million rows, so
+  the test checks the rule, not the ranking.
+
+Each test was checked to fail on a deliberate error: a client sending a float day of
+week, a target without the log, predictions shifted against their rows. IAM policies grant the EMR role access to its own
 prefixes and Glue databases only.
