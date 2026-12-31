@@ -123,6 +123,10 @@ def test_run_registers_a_challenger_that_serves_predictions(monkeypatch: pytest.
     assert result["holdout"]["median_skill"] > 0  # persistence is 2x too high on synthetic data
     assert result["holdout_har"]["median_skill"] > 0  # HAR learns the 0.5 factor through its intercept
     assert np.isfinite(result["median_skill_vs_har"])
+    run_id = mlflow.MlflowClient().get_model_version(MODEL_NAME, "1").run_id
+    har = mlflow.artifacts.load_dict(f"runs:/{run_id}/{ml_train.HAR_ARTIFACT}")
+    assert har["features"] == ml_train.HAR_FEATURES
+    assert len(har["coef"]) == 4
 
     mixed = df[FEATURE_COLUMNS].iloc[::500].astype({"symbol": str})
     only_ccc = mixed[mixed["symbol"] == "CCC"]

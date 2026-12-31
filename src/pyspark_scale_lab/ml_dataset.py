@@ -88,9 +88,14 @@ def build_features(bars: DataFrame) -> DataFrame:
     return add_label(df)
 
 
+def has_features() -> Column:
+    """A bar at t-1, so the return at t exists; every other feature exists as soon as it does."""
+    return F.col("ret_1m").isNotNull()
+
+
 def is_complete() -> Column:
-    """Bars exist for t-1 (return at t) and for t+1..t+5 (all five future returns)."""
-    return F.col("ret_1m").isNotNull() & (F.col("n_future_returns") == HORIZON)
+    """Features at t, and bars at t+1..t+5 for all five future returns: training rows only."""
+    return has_features() & (F.col("n_future_returns") == HORIZON)
 
 
 def keep_complete(df: DataFrame) -> DataFrame:

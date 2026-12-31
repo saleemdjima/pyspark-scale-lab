@@ -2,7 +2,7 @@
 # Package pyspark_scale_lab, upload it under code/<git sha>/ and run one of its modules on EMR Serverless.
 # Usage: scripts/submit_emr.sh <module> [module args...]     e.g. scripts/submit_emr.sh smoke
 # The module gets --catalog glue --warehouse <iceberg warehouse> first, then the extra args.
-# Optional: SPARK_CONF="--conf k=v ..." to size the job, NAME to label the run.
+# Optional: SPARK_CONF to size the job, NAME to label the run, PYTHON_ENV (build_ml_env.sh) to load the model.
 
 set -euo pipefail
 
@@ -18,9 +18,16 @@ NAME="${NAME:-$MODULE}"
 # Iceberg runtime shipped with the EMR release, not downloaded. On emr-spark-8.0.0 this alias points to
 # iceberg-spark-runtime-4.0_2.13-1.10.1-amzn-0.jar (checked by listing /usr/share/aws/iceberg/lib on a worker).
 ICEBERG_JAR="/usr/share/aws/iceberg/lib/iceberg-spark4-runtime.jar"
-# The release defaults to Python 3.11; the project targets 3.13, which the image also ships.
-PYTHON="/usr/bin/python3.13"
-PYTHON_CONF="--conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON=${PYTHON} --conf spark.emr-serverless.driverEnv.PYSPARK_DRIVER_PYTHON=${PYTHON} --conf spark.executorEnv.PYSPARK_PYTHON=${PYTHON}"
+# The image's Python 3.13 (no numpy, no pandas), or the packed venv unpacked as ./environment.
+PYTHON_ENV="${PYTHON_ENV:-}"
+if [[ -n "$PYTHON_ENV" ]]; then
+  PYTHON="./environment/bin/python"
+  ARCHIVES="--conf spark.archives=${PYTHON_ENV}#environment"
+else
+  PYTHON="/usr/bin/python3.13"
+  ARCHIVES=""
+fi
+PYTHON_CONF="${ARCHIVES} --conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON=${PYTHON} --conf spark.emr-serverless.driverEnv.PYSPARK_DRIVER_PYTHON=${PYTHON} --conf spark.executorEnv.PYSPARK_PYTHON=${PYTHON}"
 
 if [[ ! -f "src/pyspark_scale_lab/${MODULE}.py" ]]; then
   echo "No module src/pyspark_scale_lab/${MODULE}.py" >&2

@@ -29,6 +29,7 @@ MIN_MEDIAN_SKILL = 0.05
 MIN_SYMBOLS_BEATING = 15
 MODEL_NAME = "volatility-5m"
 MODEL_CODE = Path(__file__).with_name("ml_model.py")
+HAR_ARTIFACT = "har_coefficients.json"
 BASE_PARAMS: dict[str, Any] = {
     "objective": "regression",
     "learning_rate": 0.05,
@@ -224,15 +225,18 @@ def run(df: pd.DataFrame, manifest: dict[str, Any], register: bool = True) -> di
             final_params = {**best, "n_estimators": int(median(iterations))}
             mlflow.log_params(final_params)
             train, holdout = split(df, *HOLDOUT)
+            har_coef = fit_har(train)
+            har_table = score(holdout, predict_har(har_coef, holdout))
             model = fit_lgbm(train, None, final_params)
             table = score(holdout, predict_lgbm(model, holdout))
             result = summary(table)
-            har_table = score(holdout, predict_har(fit_har(train), holdout))
             har_result = summary(har_table)
             vs_har = float((1 - table["mae_model"] / har_table["mae_model"]).median())
             mlflow.log_metrics({f"holdout_{k}": v for k, v in result.items()})
             mlflow.log_metrics({f"holdout_har_{k}": v for k, v in har_result.items()})
             mlflow.log_metric("holdout_median_skill_vs_har", vs_har)
+            # The batch job scores HAR next to the model, with the coefficients of this run.
+            mlflow.log_dict({"features": HAR_FEATURES, "coef": har_coef.tolist()}, HAR_ARTIFACT)
             mlflow.log_table(
                 table.join(har_table, suffixes=("", "_har")).reset_index(), artifact_file="holdout_by_symbol.json"
             )
