@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy a registered model version and its HAR coefficients to S3, print the folder.
+# Copy a registered model version, its HAR coefficients and drift reference to S3, print the folder.
 # Usage: scripts/publish_model.sh [alias]   (default: champion)
 
 set -euo pipefail
@@ -9,7 +9,7 @@ NAME="volatility-5m"
 ALIAS="${1:-champion}"
 export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-http://127.0.0.1:5000}"
 
-# Alias resolved once: model and HAR come from the same run.
+# Alias resolved once: model, HAR and reference come from the same run.
 read -r VERSION RUN_ID < <(uv run --quiet python -c "
 from mlflow.tracking import MlflowClient
 v = MlflowClient().get_model_version_by_alias('${NAME}', '${ALIAS}')
@@ -29,7 +29,9 @@ BUILD="build/models/${NAME}/v${VERSION}"
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 uv run --quiet mlflow artifacts download -u "models:/${NAME}/${VERSION}" -d "$BUILD/model" > /dev/null
-uv run --quiet mlflow artifacts download -r "$RUN_ID" -a har_coefficients.json -d "$BUILD" > /dev/null
+for artifact in har_coefficients.json feature_reference.json; do
+  uv run --quiet mlflow artifacts download -r "$RUN_ID" -a "$artifact" -d "$BUILD" > /dev/null
+done
 
 aws s3 cp --recursive --only-show-errors "$BUILD" "$DEST"
 echo "$DEST"

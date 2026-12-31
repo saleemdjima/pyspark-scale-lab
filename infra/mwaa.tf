@@ -267,14 +267,14 @@ resource "aws_ssm_parameter" "mwaa_variables" {
   value    = each.value
 }
 
-# code_rev changes at every deploy (scripts/deploy_dags.sh): Terraform creates it, so it is destroyed with
-# the environment, and leaves its value alone afterwards.
-resource "aws_ssm_parameter" "mwaa_code_rev" {
-  # checkov:skip=CKV2_AWS_34: A commit hash, not a secret.
-  count = local.mwaa
-  name  = "${local.mwaa_variables_prefix}/code_rev"
-  type  = "String"
-  value = "unset"
+# Set at every deploy (scripts/deploy_dags.sh): Terraform creates them, so they are destroyed with
+# the environment, and leaves their values alone afterwards.
+resource "aws_ssm_parameter" "mwaa_deploy_variables" {
+  # checkov:skip=CKV2_AWS_34: A commit hash and S3 URIs, not secrets.
+  for_each = var.enable_mwaa ? toset(["code_rev", "model_root", "ml_env_uri"]) : toset([])
+  name     = "${local.mwaa_variables_prefix}/${each.key}"
+  type     = "String"
+  value    = "unset"
   lifecycle {
     ignore_changes = [value]
   }
@@ -339,15 +339,15 @@ data "aws_iam_policy_document" "mwaa_perms" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["raw/monthly/*"]
+      values   = ["raw/monthly/*", "ml/monitoring/*"]
     }
   }
   statement {
-    # HeadObject, used by S3KeySensor, needs s3:GetObject.
+    # HeadObject, used by S3KeySensor, needs s3:GetObject; the retrain check reads the monitor status.
     sid       = "SensorHeadRawMonthly"
     effect    = "Allow"
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.lab.arn}/raw/monthly/*"]
+    resources = ["${aws_s3_bucket.lab.arn}/raw/monthly/*", "${aws_s3_bucket.lab.arn}/ml/monitoring/*"]
   }
   statement {
     sid       = "UseLabKeyThroughS3"

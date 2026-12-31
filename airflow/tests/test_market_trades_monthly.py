@@ -1,6 +1,7 @@
 """The DAG parses, its tasks run in pipeline order, and its templates render the right month."""
 
 import importlib.util
+import json
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ CONTEXT = {
             "emr_application_id": "app",
             "emr_execution_role_arn": "role",
             "iceberg_warehouse": "s3://bucket/warehouse",
+            "model_root": "s3://bucket/ml/models/volatility-5m/v1",
+            "ml_env_uri": "s3://bucket/ml/envs/ml-env-abc.tar.gz",
         }
     },
 }
@@ -36,16 +39,35 @@ def dag() -> Any:
 
 
 def test_tasks_run_in_pipeline_order(dag: Any) -> None:
-    order = ["raw_month_ready", "silver", "completeness", "gold", "gold_checks"]
+    order = [
+        "raw_month_ready",
+        "silver",
+        "completeness",
+        "gold",
+        "gold_checks",
+        "ml_predict",
+        "ml_monitor",
+        "retrain_needed",
+        "ml_dataset",
+    ]
     for upstream, downstream in pairwise(order):
         assert dag.get_task(downstream).upstream_task_ids == {upstream}
 
 
 def test_loads_retry_and_checks_do_not(dag: Any) -> None:
-    retries = {t.task_id: t.retries for t in dag.tasks if t.task_id != "raw_month_ready"}
-    assert retries == {"silver": 2, "completeness": 0, "gold": 2, "gold_checks": 0}
+    emr = [t for t in dag.tasks if t.task_id not in ("raw_month_ready", "retrain_needed")]
+    retries = {t.task_id: t.retries for t in emr}
+    assert retries == {
+        "silver": 2,
+        "completeness": 0,
+        "gold": 2,
+        "gold_checks": 0,
+        "ml_predict": 2,
+        "ml_monitor": 2,
+        "ml_dataset": 2,
+    }
     assert all(t.owner == "data-platform" for t in dag.tasks)
-    assert all(t.pool == "emr" for t in dag.tasks if t.task_id != "raw_month_ready")
+    assert all(t.pool == "emr" for t in emr)
 
 
 def test_templates_render_the_month(dag: Any) -> None:
@@ -58,3 +80,43 @@ def test_templates_render_the_month(dag: Any) -> None:
     keys = sensor.render_template(sensor.bucket_key, CONTEXT)
     assert len(keys) == 20
     assert keys[0] == "raw/monthly/BTCUSDT/BTCUSDT-trades-2025-03.csv"
+
+
+def test_only_the_model_jobs_get_the_packed_env(dag: Any) -> None:
+    def params(task_id: str) -> str:
+        task = dag.get_task(task_id)
+        return str(task.render_template(task.job_driver, CONTEXT)["sparkSubmit"]["sparkSubmitParameters"])
+
+    assert "--conf spark.archives=s3://bucket/ml/envs/ml-env-abc.tar.gz#environment" in params("ml_predict")
+    assert "PYSPARK_PYTHON=./environment/bin/python" in params("ml_monitor")
+    assert "spark.archives" not in params("gold")
+    assert "PYSPARK_PYTHON=/usr/bin/python3.13" in params("ml_dataset")
+
+    monitor = dag.get_task("ml_monitor")
+    args = monitor.render_template(monitor.job_driver, CONTEXT)["sparkSubmit"]["entryPointArguments"]
+    assert args[-8:] == [
+        "--model-root",
+        "s3://bucket/ml/models/volatility-5m/v1",
+        "--start",
+        "2025-03-01",
+        "--end",
+        "2025-03-31",
+        "--status-uri",
+        "s3://bucket/ml/monitoring/2025-03/status",
+    ]
+
+
+@pytest.mark.parametrize("needed", [True, False])
+def test_retrain_check_reads_the_monitor_status(dag: Any, monkeypatch: pytest.MonkeyPatch, needed: bool) -> None:
+    check = dag.get_task("retrain_needed").python_callable
+
+    class FakeS3:
+        def list_keys(self, bucket: str, prefix: str) -> list[str]:
+            return [f"{prefix}/_SUCCESS", f"{prefix}/part-00000-abc.txt"]
+
+        def read_key(self, key: str, bucket: str) -> str:
+            assert key.endswith("part-00000-abc.txt")
+            return json.dumps({"retrain_needed": needed})
+
+    monkeypatch.setitem(check.__globals__, "S3Hook", FakeS3)
+    assert check("bucket", "ml/monitoring/2025-03/status") is needed

@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 from datetime import UTC, date, datetime, time, timedelta
-from typing import cast
+from typing import Any, cast
 
 import mlflow.pyfunc
 import numpy as np
@@ -49,9 +49,14 @@ def model_version(model_root: str) -> int:
     return int(match.group(1))
 
 
+def read_json(spark: SparkSession, uri: str) -> Any:
+    """A small JSON file on S3 or local disk, read through Spark so no other client is needed."""
+    return json.loads("".join(r.value for r in spark.read.text(uri, wholetext=True).collect()))
+
+
 def load_har(spark: SparkSession, model_root: str) -> list[float]:
     """HAR coefficients published next to the model, from the same training run."""
-    har = json.loads("".join(r.value for r in spark.read.text(f"{model_root}/{HAR_ARTIFACT}").collect()))
+    har = read_json(spark, f"{model_root}/{HAR_ARTIFACT}")
     if har["features"] != HAR_FEATURES:
         raise ValueError(f"HAR was fitted on {har['features']}, not {HAR_FEATURES}")
     return [float(c) for c in har["coef"]]

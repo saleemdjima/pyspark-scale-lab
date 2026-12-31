@@ -30,6 +30,9 @@ MIN_SYMBOLS_BEATING = 15
 MODEL_NAME = "volatility-5m"
 MODEL_CODE = Path(__file__).with_name("ml_model.py")
 HAR_ARTIFACT = "har_coefficients.json"
+REFERENCE_ARTIFACT = "feature_reference.json"
+# Calendar and symbol are uniform by construction: only these can drift.
+DRIFT_FEATURES = [c for c in FEATURE_COLUMNS if c not in ("symbol", "minute_of_day", "day_of_week")]
 BASE_PARAMS: dict[str, Any] = {
     "objective": "regression",
     "learning_rate": 0.05,
@@ -87,6 +90,18 @@ def fit_har(train: pd.DataFrame) -> np.ndarray:
 
 def predict_har(coef: np.ndarray, df: pd.DataFrame) -> np.ndarray:
     return to_rv(har_design(df) @ coef)
+
+
+def feature_reference(train: pd.DataFrame) -> dict[str, dict[str, list[float]]]:
+    """Training deciles of each feature and the share of rows per bin, the reference of the drift PSI."""
+    reference = {}
+    for column in DRIFT_FEATURES:
+        x = train[column].to_numpy(dtype=float)
+        # Ties (many zero returns) merge deciles, so a feature can have fewer than 10 bins.
+        edges = np.unique(np.quantile(x, np.linspace(0.1, 0.9, 9)))
+        counts = np.bincount(np.searchsorted(edges, x, side="right"), minlength=len(edges) + 1)
+        reference[column] = {"edges": edges.tolist(), "expected": (counts / len(x)).tolist()}
+    return reference
 
 
 def predict_lgbm(model: lgb.LGBMRegressor, df: pd.DataFrame) -> np.ndarray:
@@ -237,6 +252,7 @@ def run(df: pd.DataFrame, manifest: dict[str, Any], register: bool = True) -> di
             mlflow.log_metric("holdout_median_skill_vs_har", vs_har)
             # The batch job scores HAR next to the model, with the coefficients of this run.
             mlflow.log_dict({"features": HAR_FEATURES, "coef": har_coef.tolist()}, HAR_ARTIFACT)
+            mlflow.log_dict(feature_reference(train), REFERENCE_ARTIFACT)
             mlflow.log_table(
                 table.join(har_table, suffixes=("", "_har")).reset_index(), artifact_file="holdout_by_symbol.json"
             )
