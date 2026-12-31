@@ -223,6 +223,39 @@ Measured during the demo:
 - A backfill has its own `max_active_runs`: it ran while a scheduled run was still active.
 - The DAG appeared about 5 minutes after its upload to S3, once the DAG bundle refreshed.
 
+## ML training set: 5-minute volatility
+
+The next step forecasts each symbol's realized volatility over the next 5 minutes, from
+gold bars. The design, validation scheme and acceptance thresholds are fixed in
+[docs/design/ml-volatility.md](docs/design/ml-volatility.md) before any training. The
+training set is built by `ml_dataset.py` on EMR Serverless.
+
+- **Point in time.** Every feature is a trailing window that ends at minute `t`; only the
+  label, `rv_next_5m`, looks at `t+1` to `t+5`. A test shifts a later bar and checks that
+  no feature before it changes.
+- **No return across a gap.** `lag` would compute a return between minutes that are
+  several minutes apart, so the return after a missing minute is null. A row is kept only
+  if minutes `t-1` to `t+5` all have a bar.
+- **Pinned and traceable.** The job reads gold at its current Iceberg snapshot and writes
+  Parquet under `ml/datasets/rv5m_<gold snapshot>_<git sha>/`, with a manifest of the
+  snapshot, the commit and the row counts per month. Same snapshot and same code give the
+  same folder, so a rerun overwrites it.
+
+| Measured | |
+|---|---|
+| Job | 98 s on EMR Serverless; one shuffle for all windows (physical plan) |
+| Rows kept | 10,476,039 |
+| Rows dropped | 30,387 (0.29 %); kept plus dropped equals gold's 10,506,426 bars |
+| Missing minutes in December | 2,096 of the year's 5,574, against 83 to 718 for other months |
+
+An isolated missing minute removes 6 rows (the bars from `g-5` to `g+1`), and the first
+and last minutes of the year remove 120 more, so the drop is at most 33,564; gaps that
+cluster share rows, hence 30,387. December, the holdout month, drops 11,257 rows (1.3 % of
+its bars): its gaps are on 12 of the 20 symbols, NEARUSDT (495 minutes), DOTUSDT (312)
+and AVAXUSDT (293) first; BTC, ETH and six others have none. Scores are reported per
+symbol, so these symbols are judged on slightly fewer minutes, not mixed with the liquid
+ones.
+
 ## Measured results
 
 The experiments run on one week (2025-01-06 to 2025-01-12, 145,082,574 trades) or on
@@ -367,6 +400,11 @@ slower: one 125 MB file gives Athena less parallelism than 24 small ones.
 - The scan of January has 27 tasks with 16 shuffle partitions and 37 from 200 up: Iceberg's
   split planning appears to take `spark.sql.shuffle.partitions` into account, not
   confirmed in its code.
+- The training-set plan has one shuffle but sorts each partition 12 times, once per
+  window: every window recomputes `cast(minute as long)` under a new alias, so Spark does
+  not see the data as already sorted. Ordering all windows by one precomputed column
+  brings the plan to a single sort (checked on the local plan); the effect on the EMR
+  run time is not measured yet.
 
 ## Running it
 
@@ -385,6 +423,7 @@ scripts/submit_emr.sh completeness              # trade-id gaps for every symbol
 scripts/backfill.sh gold 2025-01 2025-12        # gold, then gold_checks, month by month
 scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
 scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
+scripts/submit_emr.sh ml_dataset --output-root s3://<bucket>/ml/datasets   # training set + manifest
 ```
 
 - `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
@@ -419,6 +458,7 @@ src/pyspark_scale_lab/
   completeness.py          trade-id gaps per symbol and month
   gold_checks.py           bar invariants and silver to gold reconciliation
   maintenance.py           compaction and snapshot expiry
+  ml_dataset.py            point-in-time training set for the volatility forecast
   bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
   partition_evolution.py, small_files.py
                            the experiments above
@@ -428,6 +468,7 @@ airflow/tests/             DAG tests, run in .venv-airflow
 airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
 scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
+docs/design/               design docs written before the code (ML volatility forecast)
 tests/                     pytest on local Spark and a temporary Iceberg warehouse
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
