@@ -1,0 +1,5 @@
+# Inference server; the model's own pins come from model/requirements.txt.
+mlserver==1.7.1
+mlserver-mlflow==1.7.1
+# Not pinned by MLServer; newer uvloop raises in get_event_loop() when no loop runs, which kills its workers.
+uvloop==0.21.0

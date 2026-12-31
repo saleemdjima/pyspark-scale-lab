@@ -1,0 +1,4 @@
+# MLflow copies the training project's lock files into the model; serving does not need them.
+model/uv.lock
+model/pyproject.toml
+model/.python-version

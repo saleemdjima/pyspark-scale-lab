@@ -253,3 +253,6 @@ airflow/.home/
 # Mlflow : local artefact and base
 mlflow/
 mlruns/
+
+# Model exported from MLflow for the serving image; rebuilt from the registry.
+serving/model/
