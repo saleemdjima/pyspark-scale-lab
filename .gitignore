@@ -225,6 +225,8 @@ __marimo__/
 
 # Test data
 data/
+# The frozen sample of the CI regression test (scripts/freeze_ml_sample.py).
+!tests/data/
 
 # Local output
 runs/

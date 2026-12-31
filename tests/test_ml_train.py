@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import mlflow
 import numpy as np
 import pandas as pd
@@ -39,14 +37,6 @@ def synthetic(symbols: tuple[str, ...] = ("AAA", "BBB", "CCC"), freq: str = "1h"
     df["symbol"] = df["symbol"].astype("category")
     df["month"] = df["minute"].dt.strftime("%Y-%m")
     return df
-
-
-@pytest.fixture
-def tracking(tmp_path: Path) -> Path:
-    """Tracking database and artifacts both under tmp_path; by default artifacts would land in ./mlruns."""
-    mlflow.set_tracking_uri(f"sqlite:///{tmp_path}/mlflow.db")
-    mlflow.create_experiment(MODEL_NAME, artifact_location=(tmp_path / "artifacts").as_uri())
-    return tmp_path
 
 
 def test_folds_expand_and_december_is_held_out() -> None:

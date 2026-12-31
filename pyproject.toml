@@ -95,7 +95,7 @@ python_functions = ["test_*"]
 
 
 [tool.mypy]
-files = ["src"]
+files = ["src", "scripts"]
 python_version = "3.13"
 strict = true
 mypy_path = "src"
@@ -125,6 +125,11 @@ show_column_numbers = true
 # Namespace packages (common with Poetry monorepos)
 namespace_packages = true
 explicit_package_bases = true
+
+# pyarrow ships no type hints (used by scripts/freeze_ml_sample.py).
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
 
 [tool.coverage.run]
 source = ["pyspark_scale_lab"]
