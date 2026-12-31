@@ -162,7 +162,15 @@ Serverless, and Spark does all the work.
 ```text
 raw_month_ready  >>  silver  >>  completeness  >>  gold  >>  gold_checks
   S3KeySensor          EmrServerlessStartJobOperator (deferrable), pool "emr"
+
+gold_checks  >>  ml_predict  >>  ml_monitor  >>  retrain_needed  >>  ml_dataset
+                                                 ShortCircuitOperator
 ```
+
+The model tasks score the month with the published version, monitor it, and rebuild the
+training set only when the status asks for retraining. Training stays manual: the MLflow
+server runs locally and MWAA cannot reach it. The DAG tests cover these tasks; the MWAA
+run above predates them.
 
 | Choice | Why |
 |---|---|
@@ -222,6 +230,164 @@ Measured during the demo:
   carries the trigger date.
 - A backfill has its own `max_active_runs`: it ran while a scheduled run was still active.
 - The DAG appeared about 5 minutes after its upload to S3, once the DAG bundle refreshed.
+
+## ML training set: 5-minute volatility
+
+The next step forecasts each symbol's realized volatility over the next 5 minutes, from
+gold bars. The design, validation scheme and acceptance thresholds are fixed in
+[docs/design/ml-volatility.md](docs/design/ml-volatility.md) before any training. The
+training set is built by `ml_dataset.py` on EMR Serverless.
+
+- **Point in time.** Every feature is a trailing window that ends at minute `t`; only the
+  label, `rv_next_5m`, looks at `t+1` to `t+5`. A test shifts a later bar and checks that
+  no feature before it changes.
+- **No return across a gap.** `lag` would compute a return between minutes that are
+  several minutes apart, so the return after a missing minute is null. A row is kept only
+  if minutes `t-1` to `t+5` all have a bar.
+- **Pinned and traceable.** The job reads gold at its current Iceberg snapshot and writes
+  Parquet under `ml/datasets/rv5m_<gold snapshot>_<git sha>/`, with a manifest of the
+  snapshot, the commit and the row counts per month. Same snapshot and same code give the
+  same folder, so a rerun overwrites it.
+
+| Measured | |
+|---|---|
+| Job | 98 s on EMR Serverless; one shuffle for all windows (physical plan) |
+| Rows kept | 10,476,039 |
+| Rows dropped | 30,387 (0.29 %); kept plus dropped equals gold's 10,506,426 bars |
+| Missing minutes in December | 2,096 of the year's 5,574, against 83 to 718 for other months |
+
+An isolated missing minute removes 6 rows (the bars from `g-5` to `g+1`), and the first
+and last minutes of the year remove 120 more, so the drop is at most 33,564; gaps that
+cluster share rows, hence 30,387. December, the holdout month, drops 11,257 rows (1.3 % of
+its bars): its gaps are on 12 of the 20 symbols, NEARUSDT (495 minutes), DOTUSDT (312)
+and AVAXUSDT (293) first; BTC, ETH and six others have none. Scores are reported per
+symbol, so these symbols are judged on slightly fewer minutes, not mixed with the liquid
+ones.
+
+## ML model: LightGBM against HAR
+
+`ml_train.py` trains on the training set locally and tracks everything in MLflow: dataset
+id, gold snapshot, git sha, parameters, metrics per fold and per symbol.
+
+- **Walk-forward.** Five folds train on January to June, then add one month at a time and
+  test on July to November. The last 5 minutes before each test month are dropped
+  (embargo), because their labels overlap it. December is scored once, at the end.
+- **Two references.** Persistence (`rv_next_5m = rv_5m`) gives the skill,
+  `1 - MAE_model / MAE_persistence`, computed per symbol. HAR (Corsi, 2009) regresses the
+  next 5 minutes on the last 5, 15 and 60 minutes: four coefficients fitted by least
+  squares, nothing to tune. It measures what the gradient-boosted trees add beyond the
+  volatility itself.
+- **Selection.** Four LightGBM settings (`num_leaves` 31 or 127, `min_child_samples` 100
+  or 1000) are compared on their worst fold. The final model uses the median best
+  iteration of the folds.
+
+| Measured | HAR | LightGBM |
+|---|---|---|
+| Median skill, folds July to November | 18.9 to 22.0 % | 21.3 to 24.5 % |
+| Median skill, December holdout | 21.65 % | 24.29 % |
+| Symbols beating persistence, December | 20 of 20 | 20 of 20 |
+| QLIKE, December | 0.752 | 0.701 |
+
+- **The four LightGBM settings land within 0.1 point** of each other on every fold. The
+  one with 127 leaves and 100 samples per leaf was kept, with 262 trees.
+- **Against HAR, LightGBM gains a median 3.4 % of MAE per symbol** in December. Most of
+  the forecast is the recent volatility, which HAR already captures.
+- **October is the exception.** LightGBM has the better MAE but a worse QLIKE than HAR
+  (about 0.72 against 0.633). QLIKE punishes under-forecasts of large moves, so this
+  points to a few volatile minutes; not analysed yet.
+- **Registry.** The model passes the acceptance rule (median skill of 5 % or more, 15
+  symbols or more beating persistence), is registered as `volatility-5m` version 1 and
+  takes the `champion` alias. A second run with the same data and code gave the same
+  scores to the last digit; it stays `challenger`, because promotion requires being
+  strictly better. A run on a sample never registers.
+- **No pickle.** The model is logged as code (`ml_model.py`) with the LightGBM booster as
+  a text file, so it loads under any Python that has the pinned libraries.
+
+## Serving: MLServer on KServe
+
+The `champion` model is copied from the registry into a container image, one image per
+model version (`serving/`). [MLServer](https://github.com/SeldonIO/MLServer) answers the
+V2 inference protocol (`/v2/models/volatility-5m/infer`). KServe, in Standard mode, turns
+an `InferenceService` into a Kubernetes Deployment and Service, without Knative. It runs
+on a local [kind](https://kind.sigs.k8s.io/) cluster.
+
+- **Python 3.12 in the image.** `mlserver-mlflow` does not support 3.13 yet. Nothing is
+  unpickled, so the version gap with training is safe, and the parity check proves it.
+- **Locked down.** Read-only root filesystem, non-root user, all capabilities dropped,
+  `/tmp` as the only writable path. Readiness waits for the model to load.
+- **Parity.** `check_parity.py` sends 50 December rows to the server and compares them
+  with the MLflow model loaded locally. The difference is 0.0, in Docker and through
+  Kubernetes.
+
+Load test (`load_test.py`, 200 requests per case, container limited to 2 CPUs):
+
+| One row per request | Requests/s | p50 | p99 |
+|---|---|---|---|
+| Default image, 1 in flight | 13 | 94 ms | 109 ms |
+| Default image, 16 in flight | 19 | 808 ms | 1,001 ms |
+| `OMP_NUM_THREADS=1`, 1 in flight | 121 | 8.1 ms | 10.4 ms |
+| `OMP_NUM_THREADS=1`, 2 workers, 16 in flight | 222 | 70 ms | 95 ms |
+
+- **One OpenMP thread is about 10 times faster.** LightGBM starts one thread per host
+  core (12 here) inside a 2-CPU quota, and the threads wait for each other. The image now
+  sets one thread, and the deployment runs one MLServer worker per CPU.
+- **The cost is per request, not per row.** 100 rows per request give about 8,000 rows/s
+  against 121 for single rows: HTTP, JSON and DataFrame conversion dominate. A portfolio
+  rescored every day belongs in a batch job, not in this endpoint.
+- **Through `kubectl port-forward` on kind,** the same setup gives 84 requests/s for
+  single rows and 185 with 16 in flight. The tunnel adds about 2.6 ms per request, so it
+  is used to check the service, not to benchmark it.
+
+## Batch scoring and monitoring
+
+Online serving answers one request at a time. The dashboard and the monitoring read
+every minute of a month, so the same model version also scores in batch on EMR
+(`ml_predict.py`), into the Iceberg table `gold.predictions`. Each row is the forecast
+made at that minute with the data known at that minute: a replay of what the service
+would have answered.
+
+- **Same model, same features.** The registered version is copied once to
+  `s3://<bucket>/ml/models/volatility-5m/v<n>/`, next to the HAR coefficients and the
+  drift reference of the same training run (`scripts/publish_model.sh`). A folder is never
+  overwritten; a new model is a new version. The job loads it with
+  `mlflow.pyfunc.spark_udf` and builds its features with the code of the training set.
+- **A packed Python environment.** The EMR image has Python 3.13 without NumPy, pandas or
+  LightGBM, and EMR Serverless publishes no base image for 8.0.0 to extend.
+  `scripts/build_ml_env.sh` builds a venv inside the EMR image, packs it with `venv-pack`
+  and names it by the hash of its requirements; Spark unpacks it on every executor
+  (`spark.archives`).
+- **Idempotent.** Rows are partitioned by model version and day and written with
+  `overwritePartitions`: a rerun replaces the same days of the same version.
+
+December on EMR: 89 seconds, 888,698 forecasts per model for the 20 symbols. On the
+14,671 rows the training set and the table share, LightGBM is identical to the local
+model (largest difference 0.0); HAR differs on one row by 1e-15, from the order of a sum.
+
+`ml_monitor.py` then compares each day with training, once its labels are known:
+
+- **Drift.** The PSI of each of the 10 numeric features against its training deciles,
+  `sum((a - e) * ln(a / e))` over the bins, shares floored at 1e-4. Above 0.2 is an alert.
+- **Skill.** The training metrics, per day: median skill over symbols, symbols beating
+  persistence, mean QLIKE. Written to `gold.feature_drift` and `gold.model_daily`.
+- **Retraining.** Two calendar days in a row with a negative median skill for LightGBM.
+  The job writes a status file that the DAG reads.
+
+| December, per day | HAR | LightGBM |
+|---|---|---|
+| Median skill | 18.7 to 25.0 % | 21.5 to 26.4 % |
+| Mean of the daily median skill | 21.8 % | 24.1 % |
+| Fewest symbols beating persistence | 20 of 20 | 19 of 20 |
+| Mean QLIKE | 0.754 | 0.702 |
+
+- **No retraining needed:** no day has a negative skill. The 879,447 labelled rows are
+  exactly the December rows of the training set, rebuilt from gold by another job.
+- **The drift alerts are the calendar.** Seven features cross 0.2 on 5 to 13 days. For
+  `rv_60m`, the 8 weekend days average 0.60 against 0.14 on weekdays, and the 12 alerts
+  are weekends, the holidays (24, 25, 30 and 31 December) and 1 December. The correlation
+  between that PSI and the day's skill is 0.06. Calm days fill the low bins of a
+  reference that mixes the whole year, while the model does as well as usual. This is
+  why the skill, not the PSI, triggers retraining. A reference per day type or a 7-day
+  window would make the PSI useful as an alert.
 
 ## Measured results
 
@@ -367,6 +533,13 @@ slower: one 125 MB file gives Athena less parallelism than 24 small ones.
 - The scan of January has 27 tasks with 16 shuffle partitions and 37 from 200 up: Iceberg's
   split planning appears to take `spark.sql.shuffle.partitions` into account, not
   confirmed in its code.
+- The training-set plan has one shuffle but sorts each partition 12 times, once per
+  window: every window recomputes `cast(minute as long)` under a new alias, so Spark does
+  not see the data as already sorted. Ordering all windows by one precomputed column
+  brings the plan to a single sort (checked on the local plan); the effect on the EMR
+  run time is not measured yet.
+- In October, LightGBM has a better MAE but a worse QLIKE than HAR. Per-day errors should
+  show whether a few volatile days explain it.
 
 ## Running it
 
@@ -385,13 +558,43 @@ scripts/submit_emr.sh completeness              # trade-id gaps for every symbol
 scripts/backfill.sh gold 2025-01 2025-12        # gold, then gold_checks, month by month
 scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
 scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
+scripts/submit_emr.sh ml_dataset --output-root s3://<bucket>/ml/datasets   # training set + manifest
+```
+
+Training and serving run locally, against an MLflow server and a kind cluster:
+
+```bash
+uv run mlflow server --backend-store-uri sqlite:///mlflow/mlflow.db \
+  --artifacts-destination mlflow/artifacts --host 127.0.0.1 --port 5000
+uv run python -m pyspark_scale_lab.ml_train --dataset data/ml/<dataset id>   # folds, holdout, registry
+
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000 \
+  uv run mlflow artifacts download -u models:/volatility-5m@champion -d serving/model
+docker build -t volatility-5m:v1 serving/
+kind create cluster --name market-lab && kind load docker-image volatility-5m:v1 --name market-lab
+# cert-manager, then the kserve-crd and kserve-resources charts with deploymentMode=Standard
+kubectl apply -f serving/inferenceservice.yaml
+kubectl port-forward svc/volatility-5m-predictor 8080:80   # in another terminal
+uv run python serving/check_parity.py --data data/ml/<dataset id>/data/month=2025-12
+uv run python serving/load_test.py --data data/ml/<dataset id>/data/month=2025-12
+```
+
+Batch scoring and monitoring run on EMR with the published model:
+
+```bash
+MODEL_ROOT="$(scripts/publish_model.sh)"   # model, HAR coefficients, drift reference
+PYTHON_ENV="$(scripts/build_ml_env.sh)"    # packed venv, built once per requirements
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_predict --model-root "$MODEL_ROOT" \
+  --start 2025-12-01 --end 2025-12-31
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_monitor --model-root "$MODEL_ROOT" \
+  --start 2025-12-01 --end 2025-12-31 --status-uri s3://<bucket>/ml/monitoring/2025-12/status
 ```
 
 - `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
   (`-dirty` if the working tree has uncommitted changes).
 - It runs the module with `--catalog glue`, waits for the end, and prints the duration and
   the billed vCPU-hours and GB-hours.
-- `SPARK_CONF` sizes the job, `NAME` labels the run.
+- `SPARK_CONF` sizes the job, `NAME` labels the run, `PYTHON_ENV` loads the packed venv.
 
 Airflow runs in its own virtual environment, with the same version and constraints as
 MWAA. The DAG runs on Airflow workers, while the Spark code runs on EMR with another
@@ -419,23 +622,50 @@ src/pyspark_scale_lab/
   completeness.py          trade-id gaps per symbol and month
   gold_checks.py           bar invariants and silver to gold reconciliation
   maintenance.py           compaction and snapshot expiry
+  ml_dataset.py            point-in-time training set for the volatility forecast
+  ml_train.py              walk-forward training, HAR reference, MLflow tracking and registry
+  ml_model.py              the MLflow model as code (LightGBM booster, prediction)
+  ml_predict.py            batch scoring of LightGBM and HAR into lab.gold.predictions
+  ml_monitor.py            daily feature drift (PSI) and skill, retraining status
   bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
   partition_evolution.py, small_files.py
                            the experiments above
   job.py, features.py      shared transformations (bars, vwap, time columns)
+serving/                   MLServer image, KServe InferenceService, parity check, load test
 airflow/dags/              market_trades_monthly.py, the monthly DAG
 airflow/tests/             DAG tests, run in .venv-airflow
 airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
 scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
+docs/design/               design docs written before the code (ML volatility forecast)
 tests/                     pytest on local Spark and a temporary Iceberg warehouse
+tests/data/                frozen sample of the training set, for the model tests
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
 
 ## Quality checks
 
 CI runs on every pull request: `ruff check`, `ruff format --check`, `mypy` (strict),
-`pytest`, `terraform fmt`, `terraform validate` and Checkov. The DAG tests run locally in
-`.venv-airflow`. Pre-commit hooks add Bandit,
-gitleaks and private-key detection. IAM policies grant the EMR role access to its own
+Bandit, `pytest`, `terraform fmt`, `terraform validate`, Checkov and Gitleaks. The DAG
+tests run in a separate job with MWAA's Airflow version and constraints. Pre-commit hooks
+run the linters, mypy, Bandit and Gitleaks locally, plus private-key detection and a 1 MB
+limit on added files.
+
+Two tests guard the model:
+
+- **Contract.** A model logged by the training code must list the 13 features with their
+  types, return one finite, non-negative value per row and refuse a missing column. The
+  types the serving clients send (V2 `BYTES`, `INT32`, `FP64`) must match its signature.
+  On its first run, this test found that the synthetic test data had the calendar
+  features as floats, while the real model declares integers.
+- **Frozen sample.** 8,000 real rows, 300 from January to November and 100 from December
+  per symbol (810 KB, `scripts/freeze_ml_sample.py`, the source dataset id in the Parquet
+  metadata). LightGBM with the v1 settings is retrained in under a second and must pass
+  the acceptance rule on December. Over four sampling seeds it scores 19 to 23 % with 18
+  to 20 symbols, against 5 % and 15, so the test is not flaky. On small samples HAR can
+  score higher than LightGBM: the trees pull ahead with the full 10.5 million rows, so
+  the test checks the rule, not the ranking.
+
+Each test was checked to fail on a deliberate error: a client sending a float day of
+week, a target without the log, predictions shifted against their rows. IAM policies grant the EMR role access to its own
 prefixes and Glue databases only.

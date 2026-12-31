@@ -1,10 +1,14 @@
-"""Monthly pipeline: wait for the month's raw CSVs, load silver, check it, rebuild gold, check gold."""
+"""Monthly pipeline: raw CSVs to silver and gold, then the model's predictions, its monitoring and, when needed,
+a new training set. Training itself stays manual: the MLflow server is not reachable from MWAA."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import EmrServerlessStartJobOperator
 from airflow.providers.amazon.aws.sensors.s3 import S3KeySensor
+from airflow.providers.standard.operators.python import ShortCircuitOperator
 from airflow.sdk import DAG
 from airflow.timetables.interval import CronDataIntervalTimetable
 
@@ -22,27 +26,40 @@ MONTH = "{{ data_interval_start.strftime('%Y-%m') }}"
 FIRST_DAY = "{{ data_interval_start.strftime('%Y-%m-%d') }}"
 LAST_DAY = "{{ data_interval_end.subtract(days=1).strftime('%Y-%m-%d') }}"
 
-PYTHON = "/usr/bin/python3.13"
+# The published model and its Python env (scripts/publish_model.sh, scripts/build_ml_env.sh).
+MODEL_ROOT = "{{ var.value.model_root }}"
+STATUS = f"ml/monitoring/{MONTH}/status"
 
-SPARK_PARAMS = " ".join(
-    [
-        f"--py-files {CODE}/pyspark_scale_lab.zip",
-        "--conf spark.jars=/usr/share/aws/iceberg/lib/iceberg-spark4-runtime.jar",
-        f"--conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON={PYTHON}",
-        f"--conf spark.emr-serverless.driverEnv.PYSPARK_DRIVER_PYTHON={PYTHON}",
-        f"--conf spark.executorEnv.PYSPARK_PYTHON={PYTHON}",
-        "--conf spark.driver.cores=4 --conf spark.driver.memory=12g",
-        "--conf spark.executor.cores=4 --conf spark.executor.memory=12g",
-        "--conf spark.dynamicAllocation.initialExecutors=8 --conf spark.dynamicAllocation.maxExecutors=15",
-    ]
-)
+
+def spark_params(python: str, archives: str = "") -> str:
+    return " ".join(
+        [
+            f"--py-files {CODE}/pyspark_scale_lab.zip",
+            "--conf spark.jars=/usr/share/aws/iceberg/lib/iceberg-spark4-runtime.jar",
+            *([archives] if archives else []),
+            f"--conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON={python}",
+            f"--conf spark.emr-serverless.driverEnv.PYSPARK_DRIVER_PYTHON={python}",
+            f"--conf spark.executorEnv.PYSPARK_PYTHON={python}",
+            "--conf spark.driver.cores=4 --conf spark.driver.memory=12g",
+            "--conf spark.executor.cores=4 --conf spark.executor.memory=12g",
+            "--conf spark.dynamicAllocation.initialExecutors=8 --conf spark.dynamicAllocation.maxExecutors=15",
+        ]
+    )
+
+
+# The image's Python 3.13 for the pipeline; the packed venv, unpacked as ./environment, for jobs that load the model.
+SPARK_PARAMS = spark_params("/usr/bin/python3.13")
+ML_ENV = "--conf spark.archives={{ var.value.ml_env_uri }}#environment"
+ML_SPARK_PARAMS = spark_params("./environment/bin/python", ML_ENV)
 
 # Loads are idempotent, so a retry is safe; a failed check would fail again, so it is not retried.
 LOAD_RETRIES = {"retries": 2, "retry_delay": timedelta(minutes=5), "retry_exponential_backoff": True}
 CHECK_RETRIES = {"retries": 0}
 
 
-def spark_job(task_id: str, module: str, args: list[str], retries: dict[str, object]) -> EmrServerlessStartJobOperator:
+def spark_job(
+    task_id: str, module: str, args: list[str], retries: dict[str, object], params: str = SPARK_PARAMS
+) -> EmrServerlessStartJobOperator:
     """One EMR Serverless run of a pyspark_scale_lab module, from the code published for code_rev."""
     return EmrServerlessStartJobOperator(
         task_id=task_id,
@@ -53,7 +70,7 @@ def spark_job(task_id: str, module: str, args: list[str], retries: dict[str, obj
             "sparkSubmit": {
                 "entryPoint": f"{CODE}/entry/{module}.py",
                 "entryPointArguments": ["--catalog", "glue", "--warehouse", "{{ var.value.iceberg_warehouse }}", *args],
-                "sparkSubmitParameters": SPARK_PARAMS,
+                "sparkSubmitParameters": params,
             }
         },
         configuration_overrides={
@@ -68,6 +85,13 @@ def spark_job(task_id: str, module: str, args: list[str], retries: dict[str, obj
         pool="emr",
         **retries,
     )
+
+
+def retrain_needed(bucket: str, prefix: str) -> bool:
+    """Read the status written by ml_monitor; False skips the new training set."""
+    s3 = S3Hook()
+    key = next(k for k in s3.list_keys(bucket, prefix=prefix) or [] if k.rsplit("/", 1)[-1].startswith("part-"))
+    return bool(json.loads(s3.read_key(key, bucket))["retrain_needed"])
 
 
 with DAG(
@@ -93,4 +117,14 @@ with DAG(
     gold = spark_job("gold", "gold", ["--start", FIRST_DAY, "--end", LAST_DAY], LOAD_RETRIES)
     gold_checks = spark_job("gold_checks", "gold_checks", ["--start", FIRST_DAY, "--end", LAST_DAY], CHECK_RETRIES)
 
-    raw_ready >> silver >> completeness >> gold >> gold_checks
+    period = ["--model-root", MODEL_ROOT, "--start", FIRST_DAY, "--end", LAST_DAY]
+    predict = spark_job("ml_predict", "ml_predict", period, LOAD_RETRIES, ML_SPARK_PARAMS)
+    monitor = spark_job(
+        "ml_monitor", "ml_monitor", [*period, "--status-uri", f"s3://{BUCKET}/{STATUS}"], LOAD_RETRIES, ML_SPARK_PARAMS
+    )
+    check = ShortCircuitOperator(
+        task_id="retrain_needed", python_callable=retrain_needed, op_kwargs={"bucket": BUCKET, "prefix": STATUS}
+    )
+    dataset = spark_job("ml_dataset", "ml_dataset", ["--output-root", f"s3://{BUCKET}/ml/datasets"], LOAD_RETRIES)
+
+    raw_ready >> silver >> completeness >> gold >> gold_checks >> predict >> monitor >> check >> dataset

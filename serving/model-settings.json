@@ -1,0 +1,7 @@
+{
+  "name": "volatility-5m",
+  "implementation": "mlserver_mlflow.MLflowRuntime",
+  "parameters": {
+    "uri": "./model"
+  }
+}

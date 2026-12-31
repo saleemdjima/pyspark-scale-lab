@@ -225,6 +225,8 @@ __marimo__/
 
 # Test data
 data/
+# The frozen sample of the CI regression test (scripts/freeze_ml_sample.py).
+!tests/data/
 
 # Local output
 runs/
@@ -249,3 +251,10 @@ airflow/.home/
 
 # Terraform plan files hold resolved values, sensitive ones included
 *.tfplan
+
+# Mlflow : local artefact and base
+mlflow/
+mlruns/
+
+# Model exported from MLflow for the serving image; rebuilt from the registry.
+serving/model/

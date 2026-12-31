@@ -32,8 +32,28 @@ jobs:
         run: uv run ruff format --check .
       - name: Type check (mypy)
         run: uv run mypy
+      - name: Security lint (Bandit)
+        # DAG tests use pytest's assert; the DAG itself is still scanned.
+        run: uv run bandit -r src airflow -x airflow/tests -q
       - name: Tests
         run: uv run pytest
+
+  airflow:
+    # The DAG runs on MWAA's Airflow 3.3.1 and Python 3.12, without PySpark: its own environment.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+      - name: Install Airflow with MWAA's constraints
+        run: |
+          uv venv .venv-airflow --python 3.12
+          uv pip install --python .venv-airflow -r airflow/requirements.txt "apache-airflow==3.3.1" pytest \
+            --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.1/constraints-3.12.txt
+      - name: DAG tests
+        working-directory: airflow
+        run: ../.venv-airflow/bin/pytest -q
 
   terraform:
     runs-on: ubuntu-latest

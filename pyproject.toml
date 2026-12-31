@@ -21,11 +21,17 @@ build-backend = "uv_build"
 dev = [
     "bandit>=1.9.4",
     "mypy>=2.4.1",
+    "pandas-stubs>=3.1.2.261202",
     "pip-audit>=2.10.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+]
+ml = [
+    "lightgbm==4.7.0",
+    "mlflow==3.19.0",
+    "scikit-learn>=1.10.0",
 ]
 
 [tool.ruff]
@@ -73,7 +79,7 @@ select = [
 
 # For third party library
 [tool.ruff.lint.isort]
-known-third-party = ["airflow"]
+known-third-party = ["airflow", "mlflow"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -89,7 +95,7 @@ python_functions = ["test_*"]
 
 
 [tool.mypy]
-files = ["src"]
+files = ["src", "scripts"]
 python_version = "3.13"
 strict = true
 mypy_path = "src"
@@ -120,6 +126,11 @@ show_column_numbers = true
 namespace_packages = true
 explicit_package_bases = true
 
+# pyarrow ships no type hints (used by scripts/freeze_ml_sample.py).
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
+
 [tool.coverage.run]
 source = ["pyspark_scale_lab"]
 branch = true
@@ -127,3 +138,6 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 fail_under = 75
+
+[tool.uv]
+default-groups = ["dev", "ml"]

@@ -58,7 +58,7 @@ data "aws_iam_policy_document" "emr_exec_perms" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["raw/*", "code/*", "curated/*", "runs/*"]
+      values   = ["raw/*", "code/*", "curated/*", "runs/*", "ml/*"]
     }
   }
   statement {
@@ -71,7 +71,7 @@ data "aws_iam_policy_document" "emr_exec_perms" {
     sid       = "WriteOutputs"
     effect    = "Allow"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-    resources = ["${aws_s3_bucket.lab.arn}/curated/*", "${aws_s3_bucket.lab.arn}/runs/*"]
+    resources = ["${aws_s3_bucket.lab.arn}/curated/*", "${aws_s3_bucket.lab.arn}/runs/*", "${aws_s3_bucket.lab.arn}/ml/*"]
   }
   statement {
     sid    = "WriteJobLogs"

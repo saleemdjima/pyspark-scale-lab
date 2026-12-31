@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the pipeline to MWAA, after terraform apply with enable_mwaa=true:
-# publish the Spark code of HEAD, point the DAG at it, upload the DAGs, create the emr pool.
+# publish the Spark code of HEAD and the champion model, point the DAG at them, upload the DAGs, create the emr pool.
 # Usage: scripts/deploy_dags.sh
 
 set -euo pipefail
@@ -13,6 +13,13 @@ ENV_NAME="$(terraform -chdir=infra output -raw mwaa_environment_name)"
 REV="$(scripts/publish_code.sh)"
 aws ssm put-parameter --name "${PREFIX}/code_rev" --type String --value "$REV" --overwrite >/dev/null
 echo "code_rev = ${REV}"
+
+# The model the DAG scores with, and its Python env: both published already, so these only print the URIs.
+MODEL_ROOT="$(scripts/publish_model.sh)"
+ML_ENV_URI="$(scripts/build_ml_env.sh)"
+aws ssm put-parameter --name "${PREFIX}/model_root" --type String --value "$MODEL_ROOT" --overwrite >/dev/null
+aws ssm put-parameter --name "${PREFIX}/ml_env_uri" --type String --value "$ML_ENV_URI" --overwrite >/dev/null
+echo "model_root = ${MODEL_ROOT}, ml_env_uri = ${ML_ENV_URI}"
 
 # aws s3 sync follows symlinks, so dags/symbols.txt is uploaded as a regular file.
 aws s3 sync airflow/dags "s3://${DAGS_BUCKET}/dags" --delete --exclude "__pycache__/*" --only-show-errors
