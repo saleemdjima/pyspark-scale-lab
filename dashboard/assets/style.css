@@ -1,0 +1,118 @@
+:root {
+  --page: #f5f5f5;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --line: #e7e7e7;
+  --accent: #1f6cc7;
+  --accent-fill: #1f6cc7;
+  --tabs-primary: var(--accent);
+  --Dash-Fill-Interactive-Strong: var(--accent-fill);
+  --Dash-Fill-Inverse-Strong: var(--surface);
+  --Dash-Text-Primary: var(--ink);
+  --Dash-Text-Strong: var(--ink);
+  --Dash-Text-Weak: var(--ink-2);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --page: #0b0b0b;
+  --surface: #191919;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --line: #303030;
+  --accent: #338ced;
+  --accent-fill: #2370cd;
+  --Dash-Text-Disabled: #6f6f6f;
+  --Dash-Fill-Interactive-Weak: rgba(255, 255, 255, 0.04);
+  --Dash-Fill-Primary-Hover: rgba(255, 255, 255, 0.06);
+  --Dash-Fill-Primary-Active: rgba(255, 255, 255, 0.1);
+  --Dash-Fill-Disabled: rgba(255, 255, 255, 0.08);
+  --Dash-Stroke-Strong: #5c5c5c;
+  --Dash-Stroke-Weak: #303030;
+  --Dash-Shading-Weak: rgba(0, 0, 0, 0.4);
+  --Dash-Shading-Strong: rgba(0, 0, 0, 0.6);
+  --Dash-Tooltip-Background-Color: #262626;
+  --Dash-Tooltip-Border-Color: #474747;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+#root { max-width: 1280px; margin: 0 auto; padding: 32px 24px 48px; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 24px; }
+.header h1 { font-size: 26px; line-height: 1.25; margin: 0 0 8px; }
+.lede { margin: 0; max-width: 72ch; color: var(--ink-2); }
+
+.tabs { margin-bottom: 24px; }
+.tab { font-weight: 600; }
+
+.headline { font-size: 17px; max-width: 80ch; margin: 24px 0 16px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 20px 12px;
+  margin: 16px 0;
+}
+.card h2 { font-size: 17px; margin: 0; }
+.subtitle { margin: 4px 0 8px; color: var(--ink-2); font-size: 13px; }
+
+.filters { display: flex; gap: 24px; align-items: flex-end; flex-wrap: wrap; margin: 24px 0 8px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 12px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.picker { width: 220px; }
+
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.segmented label { margin: 0; padding: 6px 12px; cursor: pointer; background: var(--surface); }
+.segmented label:has(input:checked),
+.segmented label:has(input:checked) * { background: var(--accent-fill); color: #ffffff; }
+.segmented input { position: absolute; opacity: 0; width: 0; height: 0; }
+.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 16px 0; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+.tile-label { font-size: 13px; color: var(--ink-2); }
+.tile-value { font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.tile-note { font-size: 13px; color: var(--ink-2); }
+
+.glossary { margin: 8px 0 16px; }
+.glossary summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.glossary dl { display: grid; gap: 6px; margin: 12px 0 0; max-width: 90ch; }
+.glossary dt { display: inline; font-weight: 600; }
+.glossary dt::after { content: ": "; }
+.glossary dd { display: inline; margin: 0; color: var(--ink-2); }
+
+.table { margin-top: 16px; }
+.table-head { display: flex; justify-content: space-between; align-items: center; }
+.table-head h3 { font-size: 14px; margin: 8px 0; }
+.button {
+  font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+}
+.button:hover { border-color: var(--accent); }
+.ag-root-wrapper { font-variant-numeric: tabular-nums; }
+
+footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
+
+@media (max-width: 640px) {
+  #root { padding: 20px 14px 32px; }
+  .header { flex-direction: column; }
+  .header h1 { font-size: 22px; }
+  .picker { width: 100%; }
+  .field { width: 100%; }
+  .card { padding: 14px 10px 8px; }
+}
+
+.scroll-x { overflow-x: auto; }
