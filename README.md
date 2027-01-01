@@ -7,6 +7,10 @@ A batch lakehouse on AWS built from a full year of Binance spot trades: 20 symbo
 registered in the Glue catalog; Athena queries them. Every layout, tuning and maintenance
 choice below was measured on this data, and the measurements are in this file.
 
+**Live dashboard:** https://dd022n3lheb5j.cloudfront.net/ shows the market, a LightGBM
+volatility forecast against HAR, and its drift, for December 2025. It scales to zero, so
+the first visit after a quiet spell waits a few seconds for Lambda to start.
+
 ## Architecture
 
 ```mermaid
@@ -76,7 +80,8 @@ keys and budgets; `scripts/bootstrap_state.sh` creates the Terraform state bucke
 
 Stack: EMR Serverless `emr-spark-8.0.0` (Spark 4.0.2, Iceberg 1.10.1, Python 3.13), Glue
 Data Catalog, S3 with KMS encryption, Athena, Amazon MWAA (Airflow 3.3.1, Python 3.12),
-Terraform. Region `eu-central-1`.
+Terraform. The dashboard: Dash 4 in a container image on AWS Lambda, behind CloudFront.
+Region `eu-central-1`.
 
 ## Tables
 
@@ -392,15 +397,26 @@ model (largest difference 0.0); HAR differs on one row by 1e-15, from the order 
 ## Public dashboard: Dash on AWS Lambda
 
 A Dash app shows the market, the forecast against HAR and the drift, for anyone, without
-an AWS account and without a query per visitor.
+an AWS account and without a query per visitor: https://dd022n3lheb5j.cloudfront.net/
+
+![The Model tab: daily skill of LightGBM and HAR, then one day of forecasts](docs/img/dashboard-model.png)
+
+```mermaid
+flowchart LR
+    emr["EMR Serverless<br/>extract.py"] --> s3[("S3<br/>75 MB Parquet")]
+    s3 -- "publish_dashboard.sh<br/>builds the image" --> ecr["ECR<br/>code + data, immutable tag"]
+    ecr -. "pulled at deploy" .-> lambda
+    visitor(["Visitor"]) --> cf["CloudFront<br/>caches Dash bundles"]
+    cf -- "page, layout, callbacks" --> lambda["Lambda<br/>Web Adapter, gunicorn, Dash"]
+```
 
 - **An extract, not a database.** `pyspark_scale_lab/dashboard/extract.py` runs on EMR and
   writes one folder per gold snapshot and commit: hourly bars of the year with their
   realized volatility, minute bars and both models' forecasts for the scored month, daily
   skill and PSI (75 MB of Parquet for December). It reuses the features and the label of
   the training set, so the numbers match the monitoring tables.
-- **Everything in memory.** The app loads the extract once (under a second, about 500 MB)
-  and splits it by symbol; a callback only slices memory: 25 to 130 ms, at most 0.4 MB of
+- **Everything in memory.** The app loads the extract once (under a second, about 600 MB
+  on Lambda) and splits it by symbol; a callback only slices memory: 25 to 130 ms, at most 0.4 MB of
   JSON. The year is drawn by day, not by hour: 8,760 candles were 2.1 MB and seven per pixel.
 - **Every sentence is computed.** The headlines ("LightGBM beats HAR on 31 of 31 days",
   "14 alert days, 7 of the 8 weekend days") come from the extract, and tests check them.
@@ -417,6 +433,15 @@ an AWS account and without a query per visitor.
   only the page, the layout and the callbacks reach Lambda. Measured: at 1 GB, init took
   3 to 10 s and twice hit Lambda's 10 s init limit (first page 13.2 s); at 2 GB, 2.8 to
   3.5 s (first page 3.3 s, assets 0.35 s once cached).
+- **gunicorn and the Lambda freeze.** Lambda freezes the process between requests. On
+  thaw, gunicorn saw a worker silent for over its 30 s timeout, killed it and started
+  another, which reloaded the extract: every status was 200, but the logs showed
+  `WORKER TIMEOUT` and requests after a pause took 2.1 s instead of 0.1 s.
+  `--timeout 0` leaves the timeout to Lambda; after the fix, 0.15 s after 45 s idle.
+- **The ECR scan** (basic, OS packages only) reports CVEs in the Debian packages of
+  `python:3.13-slim` (perl, glibc, util-linux), none in the app. The function runs on a
+  read-only filesystem with a role that can only write its logs; the fix is to rebuild on
+  a patched base image.
 
 ## Measured results
 
@@ -627,7 +652,8 @@ PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml/monitor --model-root "$MODEL_R
 - `SPARK_CONF` sizes the job, `NAME` labels the run, `PYTHON_ENV` loads the packed venv.
 
 The dashboard: extract on EMR, run locally, then publish to Lambda in two applies (the
-repository must exist before the first push, the function needs an image):
+repository must exist before the first push, the function needs an image). Commit first:
+the image tag is the commit and the snapshot, with `-dirty` if the tree has changes.
 
 ```bash
 PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh dashboard/extract \
@@ -635,11 +661,19 @@ PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh dashboard/extract \
 aws s3 sync s3://<bucket>/dashboard/<extract id> data/dashboard/<extract id> --exclude '*_SUCCESS'
 uv run python -m dashboard.app                      # http://localhost:8050
 
+cp infra/dashboard/terraform.tfvars.example infra/dashboard/terraform.tfvars   # account id
 terraform -chdir=infra/dashboard init -backend-config=../backend.hcl
-terraform -chdir=infra/dashboard apply              # ECR repository only
+terraform -chdir=infra/dashboard plan -out=ecr.tfplan        # ECR repository, role, log group
+terraform -chdir=infra/dashboard apply ecr.tfplan
 scripts/publish_dashboard.sh "$(terraform -chdir=infra/dashboard output -raw repository_url)"
-terraform -chdir=infra/dashboard apply -var image_tag=<printed tag>
+# set image_tag in terraform.tfvars to the printed tag, then:
+terraform -chdir=infra/dashboard plan -out=lambda.tfplan     # Lambda, function URL, CloudFront
+terraform -chdir=infra/dashboard apply lambda.tfplan
+terraform -chdir=infra/dashboard output -raw url
 ```
+
+A new extract or a code change is a new image: publish, change `image_tag`, plan, apply.
+ECR keeps the last three images.
 
 Airflow runs in its own virtual environment, with the same version and constraints as
 MWAA. The DAG runs on Airflow workers, while the Spark code runs on EMR with another
