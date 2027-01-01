@@ -10,6 +10,8 @@ import pendulum
 import pytest
 
 DAG_FILE = Path(__file__).parents[1] / "dags" / "market_trades_monthly.py"
+# The Spark package the EMR tasks run, in this repository.
+PACKAGE = Path(__file__).parents[2] / "src" / "pyspark_scale_lab"
 
 # The March 2025 run, with fake Airflow Variables.
 CONTEXT = {
@@ -120,3 +122,14 @@ def test_retrain_check_reads_the_monitor_status(dag: Any, monkeypatch: pytest.Mo
 
     monkeypatch.setitem(check.__globals__, "S3Hook", FakeS3)
     assert check("bucket", "ml/monitoring/2025-03/status") is needed
+
+
+def test_every_emr_task_runs_a_module_that_publish_code_uploads(dag: Any) -> None:
+    # publish_code.sh uploads an entry file for each module with a __main__ guard, under the same path.
+    for task in dag.tasks:
+        if not hasattr(task, "job_driver"):
+            continue
+        entry = task.render_template(task.job_driver, CONTEXT)["sparkSubmit"]["entryPoint"]
+        module = PACKAGE / entry.split("/entry/", 1)[1]
+        assert module.is_file(), f"{task.task_id}: no {module}"
+        assert 'if __name__ == "__main__":' in module.read_text(), f"{task.task_id}: {module} is not runnable"
