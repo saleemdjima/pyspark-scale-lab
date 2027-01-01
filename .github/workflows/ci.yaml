@@ -34,7 +34,7 @@ jobs:
         run: uv run mypy
       - name: Security lint (Bandit)
         # DAG tests use pytest's assert; the DAG itself is still scanned.
-        run: uv run bandit -r src airflow -x airflow/tests -q
+        run: uv run bandit -r src airflow dashboard -x airflow/tests -q
       - name: Tests
         run: uv run pytest
 
@@ -71,6 +71,11 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false
       - run: terraform validate
+      # The dashboard is a separate root (own state, provider 6.x).
+      - run: terraform init -backend=false
+        working-directory: infra/dashboard
+      - run: terraform validate
+        working-directory: infra/dashboard
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6

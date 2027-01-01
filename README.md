@@ -389,6 +389,29 @@ model (largest difference 0.0); HAR differs on one row by 1e-15, from the order 
   why the skill, not the PSI, triggers retraining. A reference per day type or a 7-day
   window would make the PSI useful as an alert.
 
+## Public dashboard: Dash on AWS Lambda
+
+A Dash app shows the market, the forecast against HAR and the drift, for anyone, without
+an AWS account and without a query per visitor.
+
+- **An extract, not a database.** `pyspark_scale_lab/dashboard/extract.py` runs on EMR and
+  writes one folder per gold snapshot and commit: hourly bars of the year with their
+  realized volatility, minute bars and both models' forecasts for the scored month, daily
+  skill and PSI (75 MB of Parquet for December). It reuses the features and the label of
+  the training set, so the numbers match the monitoring tables.
+- **Everything in memory.** The app loads the extract once (under a second, about 500 MB)
+  and splits it by symbol; a callback only slices memory: 25 to 130 ms, at most 0.4 MB of
+  JSON. The year is drawn by day, not by hour: 8,760 candles were 2.1 MB and seven per pixel.
+- **Every sentence is computed.** The headlines ("LightGBM beats HAR on 31 of 31 days",
+  "14 alert days, 7 of the 8 weekend days") come from the extract, and tests check them.
+- **Light and dark themes**, each chosen and contrast-checked, one y-axis per measure,
+  a table view with CSV export under each chart, and a layout checked on phone width.
+- **Lambda, scaled to zero.** One container image per extract (code, locked dependencies
+  and data, immutable tag) behind a function URL, with the AWS Lambda Web Adapter in front
+  of gunicorn. Nothing runs between visits; reserved concurrency caps a traffic spike.
+  Responses are compressed: plotly.js goes from 4.7 to 1.4 MB. The Terraform is a root of
+  its own (`infra/dashboard/`), so the dashboard can stay when the lab is destroyed.
+
 ## Measured results
 
 The experiments run on one week (2025-01-06 to 2025-01-12, 145,082,574 trades) or on
@@ -597,6 +620,21 @@ PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml/monitor --model-root "$MODEL_R
   the billed vCPU-hours and GB-hours.
 - `SPARK_CONF` sizes the job, `NAME` labels the run, `PYTHON_ENV` loads the packed venv.
 
+The dashboard: extract on EMR, run locally, then publish to Lambda in two applies (the
+repository must exist before the first push, the function needs an image):
+
+```bash
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh dashboard/extract \
+  --output-root s3://<bucket>/dashboard --start 2025-12-01 --end 2025-12-31 --model-version 1
+aws s3 sync s3://<bucket>/dashboard/<extract id> data/dashboard/<extract id> --exclude '*_SUCCESS'
+uv run python -m dashboard.app                      # http://localhost:8050
+
+terraform -chdir=infra/dashboard init -backend-config=../backend.hcl
+terraform -chdir=infra/dashboard apply              # ECR repository only
+scripts/publish_dashboard.sh "$(terraform -chdir=infra/dashboard output -raw repository_url)"
+terraform -chdir=infra/dashboard apply -var image_tag=<printed tag>
+```
+
 Airflow runs in its own virtual environment, with the same version and constraints as
 MWAA. The DAG runs on Airflow workers, while the Spark code runs on EMR with another
 Python:
@@ -633,12 +671,15 @@ src/pyspark_scale_lab/
     monitor.py             daily feature drift (PSI) and skill, retraining status
   bench/                   the experiments above: sort, row_groups, join, shuffle, skew,
                            partition_evolution, small_files
+  dashboard/extract.py     the dashboard extract, one folder per gold snapshot and commit
+dashboard/                 Dash app (data, figures, theme), gunicorn entry, Lambda image
 serving/                   MLServer image, KServe InferenceService, parity check, load test
 airflow/dags/              market_trades_monthly.py, the monthly DAG
 airflow/tests/             DAG tests, run in .venv-airflow
 airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
 scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
+infra/dashboard/           Terraform of its own: ECR, Lambda, function URL
 docs/design/               design docs written before the code (ML volatility forecast)
 tests/                     pytest on local Spark and a temporary Iceberg warehouse, split like src/
 tests/ml/data/             frozen sample of the training set, for the model tests
