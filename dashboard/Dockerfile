@@ -23,5 +23,6 @@ USER 1000
 EXPOSE 8080
 # One worker: a Lambda instance serves one request at a time.
 # No control socket: it would be written under $HOME, and the Lambda filesystem is read-only outside /tmp.
-CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "2", "--timeout", "30", "--no-control-socket", \
+# Lambda freezes the process between requests; gunicorn would count that as a hung worker and restart it.
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--timeout", "0", "--no-control-socket", \
      "dashboard.wsgi:server"]
