@@ -18,6 +18,15 @@ requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
+dashboard = [
+    "dash==4.5.2",
+    "dash-ag-grid==35.3.0",
+    "flask-compress==1.26",
+    "gunicorn==27.0.1",
+    "pandas>=3.1.1",
+    "plotly==7.3.0",
+    "pyarrow>=26.0.1",
+]
 dev = [
     "bandit>=1.9.4",
     "mypy>=2.4.1",
@@ -95,7 +104,7 @@ python_functions = ["test_*"]
 
 
 [tool.mypy]
-files = ["src", "scripts"]
+files = ["src", "scripts", "dashboard"]
 python_version = "3.13"
 strict = true
 mypy_path = "src"
@@ -126,9 +135,9 @@ show_column_numbers = true
 namespace_packages = true
 explicit_package_bases = true
 
-# pyarrow ships no type hints (used by scripts/freeze_ml_sample.py).
+# These ship no type hints.
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*"]
+module = ["pyarrow", "pyarrow.*", "plotly", "plotly.*", "dash_ag_grid"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
@@ -140,4 +149,4 @@ show_missing = true
 fail_under = 75
 
 [tool.uv]
-default-groups = ["dev", "ml"]
+default-groups = ["dev", "ml", "dashboard"]
