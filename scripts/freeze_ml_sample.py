@@ -1,4 +1,4 @@
-"""Freeze a small, real sample of the training set for the CI regression test (tests/test_ml_frozen.py).
+"""Freeze a small, real sample of the training set for the CI regression test (tests/ml/test_frozen.py).
 
 Usage: uv run python scripts/freeze_ml_sample.py data/ml/<dataset id>
 Deterministic: the same dataset gives the same file. The dataset id is stored in the Parquet metadata.
@@ -12,10 +12,10 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from pyspark_scale_lab.ml_dataset import OUTPUT_COLUMNS
-from pyspark_scale_lab.ml_train import HOLDOUT, load_dataset
+from pyspark_scale_lab.ml.dataset import OUTPUT_COLUMNS
+from pyspark_scale_lab.ml.train import HOLDOUT, load_dataset
 
-OUTPUT = Path("tests/data/rv5m_frozen.parquet")
+OUTPUT = Path("tests/ml/data/rv5m_frozen.parquet")
 # Per symbol: enough rows for LightGBM to pass the acceptance rule with a margin, under the 1 MB pre-commit limit.
 TRAIN_ROWS, HOLDOUT_ROWS, SEED = 300, 100, 7
 

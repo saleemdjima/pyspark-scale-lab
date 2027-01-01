@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Package pyspark_scale_lab, upload it under code/<git sha>/ and run one of its modules on EMR Serverless.
-# Usage: scripts/submit_emr.sh <module> [module args...]     e.g. scripts/submit_emr.sh smoke
+# Usage: scripts/submit_emr.sh <module> [module args...]     e.g. scripts/submit_emr.sh pipeline/smoke
+# <module> is a path under src/pyspark_scale_lab/, without .py: pipeline/gold, bench/sort, ml/predict.
 # The module gets --catalog glue --warehouse <iceberg warehouse> first, then the extra args.
 # Optional: SPARK_CONF to size the job, NAME to label the run, PYTHON_ENV (build_ml_env.sh) to load the model.
 
 set -euo pipefail
 
-MODULE="${1:?module to run, e.g. smoke, silver, gold}"
+MODULE="${1:?module to run, e.g. pipeline/smoke, pipeline/gold, ml/predict}"
 shift
 
 APP="${APP:-$(terraform -chdir=infra output -raw emr_application_id)}"
@@ -14,7 +15,7 @@ ROLE="${ROLE:-$(terraform -chdir=infra output -raw emr_execution_role_arn)}"
 BUCKET="${BUCKET:-$(terraform -chdir=infra output -raw bucket_name)}"
 WAREHOUSE="${WAREHOUSE:-$(terraform -chdir=infra output -raw iceberg_warehouse)}"
 SPARK_CONF="${SPARK_CONF:-}"
-NAME="${NAME:-$MODULE}"
+NAME="${NAME:-${MODULE##*/}}"
 # Iceberg runtime shipped with the EMR release, not downloaded. On emr-spark-8.0.0 this alias points to
 # iceberg-spark-runtime-4.0_2.13-1.10.1-amzn-0.jar (checked by listing /usr/share/aws/iceberg/lib on a worker).
 ICEBERG_JAR="/usr/share/aws/iceberg/lib/iceberg-spark4-runtime.jar"

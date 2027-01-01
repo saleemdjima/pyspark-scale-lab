@@ -112,19 +112,21 @@ with DAG(
         poke_interval=3600,
         timeout=3 * 24 * 3600,
     )
-    silver = spark_job("silver", "silver", ["--input", f"s3://{BUCKET}/raw/monthly/*/*-{MONTH}.csv"], LOAD_RETRIES)
-    completeness = spark_job("completeness", "completeness", [], CHECK_RETRIES)
-    gold = spark_job("gold", "gold", ["--start", FIRST_DAY, "--end", LAST_DAY], LOAD_RETRIES)
-    gold_checks = spark_job("gold_checks", "gold_checks", ["--start", FIRST_DAY, "--end", LAST_DAY], CHECK_RETRIES)
+    days = ["--start", FIRST_DAY, "--end", LAST_DAY]
+    raw = f"s3://{BUCKET}/raw/monthly/*/*-{MONTH}.csv"
+    silver = spark_job("silver", "pipeline/silver", ["--input", raw], LOAD_RETRIES)
+    completeness = spark_job("completeness", "pipeline/completeness", [], CHECK_RETRIES)
+    gold = spark_job("gold", "pipeline/gold", days, LOAD_RETRIES)
+    gold_checks = spark_job("gold_checks", "pipeline/gold_checks", days, CHECK_RETRIES)
 
-    period = ["--model-root", MODEL_ROOT, "--start", FIRST_DAY, "--end", LAST_DAY]
-    predict = spark_job("ml_predict", "ml_predict", period, LOAD_RETRIES, ML_SPARK_PARAMS)
+    period = ["--model-root", MODEL_ROOT, *days]
+    predict = spark_job("ml_predict", "ml/predict", period, LOAD_RETRIES, ML_SPARK_PARAMS)
     monitor = spark_job(
-        "ml_monitor", "ml_monitor", [*period, "--status-uri", f"s3://{BUCKET}/{STATUS}"], LOAD_RETRIES, ML_SPARK_PARAMS
+        "ml_monitor", "ml/monitor", [*period, "--status-uri", f"s3://{BUCKET}/{STATUS}"], LOAD_RETRIES, ML_SPARK_PARAMS
     )
     check = ShortCircuitOperator(
         task_id="retrain_needed", python_callable=retrain_needed, op_kwargs={"bucket": BUCKET, "prefix": STATUS}
     )
-    dataset = spark_job("ml_dataset", "ml_dataset", ["--output-root", f"s3://{BUCKET}/ml/datasets"], LOAD_RETRIES)
+    dataset = spark_job("ml_dataset", "ml/dataset", ["--output-root", f"s3://{BUCKET}/ml/datasets"], LOAD_RETRIES)
 
     raw_ready >> silver >> completeness >> gold >> gold_checks >> predict >> monitor >> check >> dataset

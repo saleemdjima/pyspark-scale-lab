@@ -236,7 +236,7 @@ Measured during the demo:
 The next step forecasts each symbol's realized volatility over the next 5 minutes, from
 gold bars. The design, validation scheme and acceptance thresholds are fixed in
 [docs/design/ml-volatility.md](docs/design/ml-volatility.md) before any training. The
-training set is built by `ml_dataset.py` on EMR Serverless.
+training set is built by `ml/dataset.py` on EMR Serverless.
 
 - **Point in time.** Every feature is a trailing window that ends at minute `t`; only the
   label, `rv_next_5m`, looks at `t+1` to `t+5`. A test shifts a later bar and checks that
@@ -266,7 +266,7 @@ ones.
 
 ## ML model: LightGBM against HAR
 
-`ml_train.py` trains on the training set locally and tracks everything in MLflow: dataset
+`ml/train.py` trains on the training set locally and tracks everything in MLflow: dataset
 id, gold snapshot, git sha, parameters, metrics per fold and per symbol.
 
 - **Walk-forward.** Five folds train on January to June, then add one month at a time and
@@ -300,7 +300,7 @@ id, gold snapshot, git sha, parameters, metrics per fold and per symbol.
   takes the `champion` alias. A second run with the same data and code gave the same
   scores to the last digit; it stays `challenger`, because promotion requires being
   strictly better. A run on a sample never registers.
-- **No pickle.** The model is logged as code (`ml_model.py`) with the LightGBM booster as
+- **No pickle.** The model is logged as code (`ml/model.py`) with the LightGBM booster as
   a text file, so it loads under any Python that has the pinned libraries.
 
 ## Serving: MLServer on KServe
@@ -342,7 +342,7 @@ Load test (`load_test.py`, 200 requests per case, container limited to 2 CPUs):
 
 Online serving answers one request at a time. The dashboard and the monitoring read
 every minute of a month, so the same model version also scores in batch on EMR
-(`ml_predict.py`), into the Iceberg table `gold.predictions`. Each row is the forecast
+(`ml/predict.py`), into the Iceberg table `gold.predictions`. Each row is the forecast
 made at that minute with the data known at that minute: a replay of what the service
 would have answered.
 
@@ -363,7 +363,7 @@ December on EMR: 89 seconds, 888,698 forecasts per model for the 20 symbols. On 
 14,671 rows the training set and the table share, LightGBM is identical to the local
 model (largest difference 0.0); HAR differs on one row by 1e-15, from the order of a sum.
 
-`ml_monitor.py` then compares each day with training, once its labels are known:
+`ml/monitor.py` then compares each day with training, once its labels are known:
 
 - **Drift.** The PSI of each of the 10 numeric features against its training deciles,
   `sum((a - e) * ln(a / e))` over the bins, shares floored at 1e-4. Above 0.2 is an alert.
@@ -554,11 +554,11 @@ terraform -chdir=infra init -backend-config=backend.hcl
 terraform -chdir=infra apply
 
 scripts/backfill.sh silver 2025-01 2025-12      # one EMR job per month, stops at the first failure
-scripts/submit_emr.sh completeness              # trade-id gaps for every symbol and month
+scripts/submit_emr.sh pipeline/completeness     # trade-id gaps for every symbol and month
 scripts/backfill.sh gold 2025-01 2025-12        # gold, then gold_checks, month by month
 scripts/fetch_exchange_info.sh                  # prints the snapshot URI for ref
 scripts/athena.sh "SELECT count(*) FROM gold.bars_1m"
-scripts/submit_emr.sh ml_dataset --output-root s3://<bucket>/ml/datasets   # training set + manifest
+scripts/submit_emr.sh ml/dataset --output-root s3://<bucket>/ml/datasets   # training set + manifest
 ```
 
 Training and serving run locally, against an MLflow server and a kind cluster:
@@ -566,7 +566,7 @@ Training and serving run locally, against an MLflow server and a kind cluster:
 ```bash
 uv run mlflow server --backend-store-uri sqlite:///mlflow/mlflow.db \
   --artifacts-destination mlflow/artifacts --host 127.0.0.1 --port 5000
-uv run python -m pyspark_scale_lab.ml_train --dataset data/ml/<dataset id>   # folds, holdout, registry
+uv run python -m pyspark_scale_lab.ml.train --dataset data/ml/<dataset id>   # folds, holdout, registry
 
 MLFLOW_TRACKING_URI=http://127.0.0.1:5000 \
   uv run mlflow artifacts download -u models:/volatility-5m@champion -d serving/model
@@ -584,13 +584,14 @@ Batch scoring and monitoring run on EMR with the published model:
 ```bash
 MODEL_ROOT="$(scripts/publish_model.sh)"   # model, HAR coefficients, drift reference
 PYTHON_ENV="$(scripts/build_ml_env.sh)"    # packed venv, built once per requirements
-PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_predict --model-root "$MODEL_ROOT" \
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml/predict --model-root "$MODEL_ROOT" \
   --start 2025-12-01 --end 2025-12-31
-PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml_monitor --model-root "$MODEL_ROOT" \
+PYTHON_ENV="$PYTHON_ENV" scripts/submit_emr.sh ml/monitor --model-root "$MODEL_ROOT" \
   --start 2025-12-01 --end 2025-12-31 --status-uri s3://<bucket>/ml/monitoring/2025-12/status
 ```
 
-- `submit_emr.sh` packages `src/` under `code/<git sha>/`, so every run maps to a commit
+- `submit_emr.sh` takes a module path under `src/pyspark_scale_lab/` (`pipeline/gold`,
+  `ml/predict`) and packages `src/` under `code/<git sha>/`, so every run maps to a commit
   (`-dirty` if the working tree has uncommitted changes).
 - It runs the module with `--catalog glue`, waits for the end, and prints the duration and
   the billed vCPU-hours and GB-hours.
@@ -616,21 +617,22 @@ terraform -chdir=infra apply -var enable_mwaa=false  # removes everything MWAA c
 ```text
 src/pyspark_scale_lab/
   session.py               Spark session, Iceberg catalog (Glue on EMR, Hadoop locally)
-  silver.py                raw CSV to lab.silver.trades, schema migration, MERGE
-  gold.py                  silver to lab.gold.bars_1m
-  ref.py                   exchangeInfo snapshot to lab.ref.symbols
-  completeness.py          trade-id gaps per symbol and month
-  gold_checks.py           bar invariants and silver to gold reconciliation
-  maintenance.py           compaction and snapshot expiry
-  ml_dataset.py            point-in-time training set for the volatility forecast
-  ml_train.py              walk-forward training, HAR reference, MLflow tracking and registry
-  ml_model.py              the MLflow model as code (LightGBM booster, prediction)
-  ml_predict.py            batch scoring of LightGBM and HAR into lab.gold.predictions
-  ml_monitor.py            daily feature drift (PSI) and skill, retraining status
-  bench_sort.py, bench_row_groups.py, bench_join.py, bench_shuffle.py, bench_skew.py,
-  partition_evolution.py, small_files.py
-                           the experiments above
   job.py, features.py      shared transformations (bars, vwap, time columns)
+  pipeline/
+    silver.py              raw CSV to lab.silver.trades, schema migration, MERGE
+    gold.py                silver to lab.gold.bars_1m
+    ref.py                 exchangeInfo snapshot to lab.ref.symbols
+    completeness.py        trade-id gaps per symbol and month
+    gold_checks.py         bar invariants and silver to gold reconciliation
+    maintenance.py         compaction and snapshot expiry
+  ml/
+    dataset.py             point-in-time training set for the volatility forecast
+    train.py               walk-forward training, HAR reference, MLflow tracking and registry
+    model.py               the MLflow model as code (LightGBM booster, prediction)
+    predict.py             batch scoring of LightGBM and HAR into lab.gold.predictions
+    monitor.py             daily feature drift (PSI) and skill, retraining status
+  bench/                   the experiments above: sort, row_groups, join, shuffle, skew,
+                           partition_evolution, small_files
 serving/                   MLServer image, KServe InferenceService, parity check, load test
 airflow/dags/              market_trades_monthly.py, the monthly DAG
 airflow/tests/             DAG tests, run in .venv-airflow
@@ -638,10 +640,15 @@ airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints 
 scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
 docs/design/               design docs written before the code (ML volatility forecast)
-tests/                     pytest on local Spark and a temporary Iceberg warehouse
-tests/data/                frozen sample of the training set, for the model tests
+tests/                     pytest on local Spark and a temporary Iceberg warehouse, split like src/
+tests/ml/data/             frozen sample of the training set, for the model tests
 config/symbols.txt         the 20 symbols, read by Terraform, scripts and Python
 ```
+
+One package, split by domain: `ml/` imports `pipeline/` and the shared modules, never
+the reverse, and `bench/` is imported by nothing. A separate environment exists only
+where code runs elsewhere: EMR receives the package as a zip (plus a packed venv for the
+model jobs), the serving image and MWAA have their own requirements.
 
 ## Quality checks
 

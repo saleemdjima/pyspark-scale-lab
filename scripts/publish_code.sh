@@ -29,7 +29,7 @@ PYEOF
 
 aws s3 cp "$BUILD/pyspark_scale_lab.zip" "${CODE}/pyspark_scale_lab.zip" --only-show-errors
 for module in silver completeness gold gold_checks; do
-  aws s3 cp "src/pyspark_scale_lab/${module}.py" "${CODE}/entry/${module}.py" --only-show-errors
+  aws s3 cp "src/pyspark_scale_lab/pipeline/${module}.py" "${CODE}/entry/pipeline/${module}.py" --only-show-errors
 done
 
 echo "published ${CODE}" >&2

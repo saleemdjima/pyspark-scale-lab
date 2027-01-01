@@ -73,7 +73,7 @@ def test_loads_retry_and_checks_do_not(dag: Any) -> None:
 def test_templates_render_the_month(dag: Any) -> None:
     gold = dag.get_task("gold")
     driver = gold.render_template(gold.job_driver, CONTEXT)["sparkSubmit"]
-    assert driver["entryPoint"] == "s3://bucket/code/abc1234/entry/gold.py"
+    assert driver["entryPoint"] == "s3://bucket/code/abc1234/entry/pipeline/gold.py"
     assert driver["entryPointArguments"][-4:] == ["--start", "2025-03-01", "--end", "2025-03-31"]
 
     sensor = dag.get_task("raw_month_ready")

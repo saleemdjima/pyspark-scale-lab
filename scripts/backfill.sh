@@ -24,10 +24,10 @@ while [[ ! "$month" > "$LAST" ]]; do
   end="$(date -u -d "${start} +1 month -1 day" +%F)"
   echo "=== ${LAYER} ${month}"
   if [[ "$LAYER" == silver ]]; then
-    NAME="silver-${month}" scripts/submit_emr.sh silver --input "s3://${BUCKET}/raw/monthly/*/*-${month}.csv"
+    NAME="silver-${month}" scripts/submit_emr.sh pipeline/silver --input "s3://${BUCKET}/raw/monthly/*/*-${month}.csv"
   else
-    NAME="gold-${month}" scripts/submit_emr.sh gold --start "$start" --end "$end"
-    NAME="gold-checks-${month}" scripts/submit_emr.sh gold_checks --start "$start" --end "$end"
+    NAME="gold-${month}" scripts/submit_emr.sh pipeline/gold --start "$start" --end "$end"
+    NAME="gold-checks-${month}" scripts/submit_emr.sh pipeline/gold_checks --start "$start" --end "$end"
   fi
   month="$(date -u -d "${start} +1 month" +%Y-%m)"
 done

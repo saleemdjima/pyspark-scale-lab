@@ -5,7 +5,7 @@ import mlflow
 import pytest
 from pyspark.sql import SparkSession
 
-from pyspark_scale_lab.ml_train import MODEL_NAME
+from pyspark_scale_lab.ml.train import MODEL_NAME
 from pyspark_scale_lab.session import build_spark
 
 

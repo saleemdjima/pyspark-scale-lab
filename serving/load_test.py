@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
-from pyspark_scale_lab.ml_dataset import FEATURE_COLUMNS
+from pyspark_scale_lab.ml.dataset import FEATURE_COLUMNS
 
 # V2 inference protocol datatypes; every other feature is FP64.
 DATATYPES = {"symbol": "BYTES", "minute_of_day": "INT32", "day_of_week": "INT32"}
