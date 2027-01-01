@@ -90,3 +90,80 @@ resource "aws_lambda_function_url" "dashboard" {
   function_name      = aws_lambda_function.dashboard[0].function_name
   authorization_type = "NONE"
 }
+
+data "aws_cloudfront_cache_policy" "optimized" {
+  name = "Managed-CachingOptimized"
+}
+
+data "aws_cloudfront_cache_policy" "disabled" {
+  name = "Managed-CachingDisabled"
+}
+
+data "aws_cloudfront_origin_request_policy" "all_but_host" {
+  name = "Managed-AllViewerExceptHostHeader"
+}
+
+data "aws_cloudfront_response_headers_policy" "security" {
+  name = "Managed-SecurityHeadersPolicy"
+}
+
+resource "aws_cloudfront_distribution" "dashboard" {
+  # checkov:skip=CKV_AWS_68: no WAF, capped by reserved concurrency
+  # checkov:skip=CKV2_AWS_47: no WAF, capped by reserved concurrency
+  # checkov:skip=CKV_AWS_86: demo page, Lambda logs are enough
+  # checkov:skip=CKV_AWS_310: single origin
+  # checkov:skip=CKV_AWS_174: default certificate, no custom domain
+  # checkov:skip=CKV2_AWS_42: default certificate, no custom domain
+  # checkov:skip=CKV_AWS_374: public page, no geo restriction
+  # checkov:skip=CKV_AWS_305: the app serves /, no root object
+  count = var.image_tag == "" ? 0 : 1
+
+  enabled         = true
+  is_ipv6_enabled = true
+  comment         = local.name
+  price_class     = "PriceClass_100"
+  http_version    = "http2and3"
+
+  origin {
+    origin_id   = "lambda"
+    domain_name = split("/", aws_lambda_function_url.dashboard[0].function_url)[2]
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  default_cache_behavior {
+    target_origin_id           = "lambda"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_but_host.id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security.id
+  }
+
+  ordered_cache_behavior {
+    path_pattern               = "/_dash-component-suites/*"
+    target_origin_id           = "lambda"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    compress                   = true
+    cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security.id
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    cloudfront_default_certificate = true
+  }
+}

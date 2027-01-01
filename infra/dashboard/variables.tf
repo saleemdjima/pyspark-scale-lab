@@ -21,8 +21,8 @@ variable "image_tag" {
 
 variable "memory_mb" {
   type        = number
-  default     = 1024
-  description = "The app holds about 500 MB once the extract is loaded; Lambda CPU also grows with memory."
+  default     = 2048
+  description = "The app uses about 600 MB; Lambda CPU grows with memory (1 vCPU at 1769 MB), and init is CPU-bound."
 }
 
 variable "max_concurrency" {

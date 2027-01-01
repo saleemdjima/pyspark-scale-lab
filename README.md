@@ -411,6 +411,12 @@ an AWS account and without a query per visitor.
   of gunicorn. Nothing runs between visits; reserved concurrency caps a traffic spike.
   Responses are compressed: plotly.js goes from 4.7 to 1.4 MB. The Terraform is a root of
   its own (`infra/dashboard/`), so the dashboard can stay when the lab is destroyed.
+- **CloudFront in front.** A Lambda environment serves one request at a time, and a first
+  page load fires about 15 in parallel: without a cache, one visitor started 7 cold
+  environments. Dash names its bundles by version, so CloudFront caches them for a year;
+  only the page, the layout and the callbacks reach Lambda. Measured: at 1 GB, init took
+  3 to 10 s and twice hit Lambda's 10 s init limit (first page 13.2 s); at 2 GB, 2.8 to
+  3.5 s (first page 3.3 s, assets 0.35 s once cached).
 
 ## Measured results
 
@@ -679,7 +685,7 @@ airflow/tests/             DAG tests, run in .venv-airflow
 airflow/requirements.txt   MWAA requirements, pinned by the Airflow constraints file
 scripts/                   EMR submit, backfill, Athena helper, ingestion, code publishing, DAG deploy
 infra/                     Terraform: S3, KMS, Glue, Athena, EMR Serverless, MWAA (mwaa.tf), IAM, budgets
-infra/dashboard/           Terraform of its own: ECR, Lambda, function URL
+infra/dashboard/           Terraform of its own: ECR, Lambda, function URL, CloudFront
 docs/design/               design docs written before the code (ML volatility forecast)
 tests/                     pytest on local Spark and a temporary Iceberg warehouse, split like src/
 tests/ml/data/             frozen sample of the training set, for the model tests
