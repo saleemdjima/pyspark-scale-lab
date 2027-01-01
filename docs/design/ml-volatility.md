@@ -113,7 +113,7 @@ much the gradient boosting adds.
 | Online serving | KServe `InferenceService` with the MLServer runtime (V2 inference protocol), RawDeployment mode, on a local kind cluster. Load test reports p50/p99 latency and requests per second |
 | Batch inference | `mlflow.pyfunc.spark_udf` on a copy of the registered version in S3 (`ml/models/volatility-5m/v<n>/`, never overwritten), in a venv packed inside the EMR image and shipped with `spark.archives`. HAR is scored next to it. Written to Iceberg `gold.predictions`, partitioned by model version and day, with `overwritePartitions` so that a rerun is idempotent |
 | Monitoring | daily PSI of each numeric feature against its training deciles, logged with the model (alert above 0.2), and daily skill once the labels are known, in `gold.feature_drift` and `gold.model_daily`. Two consecutive calendar days below zero for LightGBM set `retrain_needed` in a status file |
-| Orchestration | after `gold_checks`: `ml_predict`, `ml_monitor`, then `retrain_needed` (short circuit) and `ml_dataset`. Training, evaluation and promotion stay manual, because the MLflow server is local and MWAA cannot reach it |
+| Orchestration | after `gold_checks`: `ml_predict`, `ml_monitor`, then `retrain_needed` (short circuit) and `ml_dataset` (tasks running `ml/predict.py`, `ml/monitor.py`, `ml/dataset.py`). Training, evaluation and promotion stay manual, because the MLflow server is local and MWAA cannot reach it |
 | CI | model contract test (signature, output, refusal of a missing column, types sent by the serving clients), and the acceptance rule on a frozen sample of real data |
 
 Batch and online inference load the same registered version. Features are computed by the

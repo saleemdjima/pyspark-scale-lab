@@ -17,20 +17,25 @@ CODE="s3://${BUCKET}/code/${REV}"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
-# Same package layout as scripts/submit_emr.sh: the zip on --py-files, one entry file per module.
-python3 - "$BUILD/pyspark_scale_lab.zip" <<'PYEOF'
-import sys, zipfile
+# Same package layout as scripts/submit_emr.sh: the zip on --py-files, and an entry file for every
+# runnable module (the ones with a __main__ guard), so no list has to follow the DAG.
+python3 - "$BUILD" <<'PYEOF'
+import shutil, sys, zipfile
 from pathlib import Path
 
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as zf:
-    for path in sorted(Path("src/pyspark_scale_lab").rglob("*.py")):
+build = Path(sys.argv[1])
+package = Path("src/pyspark_scale_lab")
+with zipfile.ZipFile(build / "pyspark_scale_lab.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+    for path in sorted(package.rglob("*.py")):
         zf.write(path, path.relative_to("src"))
+        if 'if __name__ == "__main__":' in path.read_text():
+            entry = build / "entry" / path.relative_to(package)
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, entry)
 PYEOF
 
 aws s3 cp "$BUILD/pyspark_scale_lab.zip" "${CODE}/pyspark_scale_lab.zip" --only-show-errors
-for module in silver completeness gold gold_checks; do
-  aws s3 cp "src/pyspark_scale_lab/${module}.py" "${CODE}/entry/${module}.py" --only-show-errors
-done
+aws s3 cp --recursive "$BUILD/entry" "${CODE}/entry" --only-show-errors
 
 echo "published ${CODE}" >&2
 echo "$REV"
