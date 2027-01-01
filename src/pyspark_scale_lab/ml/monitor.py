@@ -32,17 +32,21 @@ NEGATIVE_DAYS = 2
 
 
 def create_tables(spark: SparkSession) -> None:
-    """Small daily tables, one partition per model version."""
+    """Small daily tables, partitioned by version and day.
+
+    A rerun replaces its days with an overwrite by filter, which Iceberg applies by dropping whole files:
+    with one partition per day, no file mixes days inside and outside the rerun.
+    """
     spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {DRIFT} (
             day DATE, feature STRING, psi DOUBLE, n_rows BIGINT, model_version INT, code_rev STRING
-        ) USING iceberg PARTITIONED BY (model_version) TBLPROPERTIES ('format-version' = '2')
+        ) USING iceberg PARTITIONED BY (model_version, day) TBLPROPERTIES ('format-version' = '2')
     """)
     spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {DAILY} (
             day DATE, model STRING, median_skill DOUBLE, symbols_beating INT, qlike DOUBLE, n_rows BIGINT,
             model_version INT, code_rev STRING
-        ) USING iceberg PARTITIONED BY (model_version) TBLPROPERTIES ('format-version' = '2')
+        ) USING iceberg PARTITIONED BY (model_version, day) TBLPROPERTIES ('format-version' = '2')
     """)
 
 

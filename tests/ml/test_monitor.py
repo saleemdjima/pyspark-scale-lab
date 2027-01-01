@@ -94,3 +94,36 @@ def test_monitor_writes_drift_and_skill_and_a_rerun_replaces_them(spark: SparkSe
     assert max(r["psi"] for r in drift) == pytest.approx(0, abs=1e-12)  # the reference is this very day
     assert status["retrain_needed"] is False
     assert status["drift_alert_days"] == {}
+
+
+def test_rerunning_part_of_a_period_replaces_only_those_days(spark: SparkSession, tmp_path: Path) -> None:
+    # The EMR failure of 2027-01-01: a month monitored at once, then one of its days rerun alone.
+    source = gold_table(spark, "bars_monitor_rerun_test", [*range(240), *range(1440, 1680)])
+    features = features_to_score(spark.table(source), DAY, DAY + timedelta(days=2))
+    predictions = "lab.gold.predictions_monitor_rerun_test"
+    features.select(
+        "symbol", "minute", F.explode(F.array(F.lit("lightgbm"), F.lit("har"))).alias("model"), "rv_5m"
+    ).select(
+        "symbol", "minute", "model", F.lit(5).alias("model_version"), (F.col("rv_5m") * 0.9).alias("rv_pred")
+    ).writeTo(predictions).createOrReplace()
+    root = tmp_path / "volatility-5m" / "v5"
+    root.mkdir(parents=True)
+    reference = ml_train.feature_reference(features.select(*FEATURE_COLUMNS).toPandas())
+    (root / ml_train.REFERENCE_ARTIFACT).write_text(json.dumps(reference))
+
+    monitor(spark, source, predictions, str(root), date(2025, 1, 1), date(2025, 1, 2), "abc1234")
+    monitor(spark, source, predictions, str(root), date(2025, 1, 2), date(2025, 1, 2), "def5678")
+
+    daily = spark.table(DAILY).where(F.col("model_version") == 5)
+    rows = sorted((str(r["day"]), r["model"], r["code_rev"]) for r in daily.collect())
+    assert rows == [
+        ("2025-01-01", "har", "abc1234"),
+        ("2025-01-01", "lightgbm", "abc1234"),
+        ("2025-01-02", "har", "def5678"),
+        ("2025-01-02", "lightgbm", "def5678"),
+    ]
+    drift_days = spark.table(DRIFT).where(F.col("model_version") == 5).groupBy("day").count().collect()
+    assert {str(r["day"]): r["count"] for r in drift_days} == {
+        "2025-01-01": len(ml_train.DRIFT_FEATURES),
+        "2025-01-02": len(ml_train.DRIFT_FEATURES),
+    }
